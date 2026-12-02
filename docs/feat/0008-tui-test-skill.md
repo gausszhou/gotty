@@ -50,7 +50,7 @@
 - `gotty skill --install DIR`:写 `DIR/SKILL.md`(目录不存在则创建;已存在需
   `--force`);**不猜** `~/.claude` / `~/.agents`,文档给两条常用路径。
 - 不改 `install.sh`:安装二进制时偷偷往 agent 目录写文件是意外副作用。
-- 升级漂移:不做 `self update` 自动刷新;skill 内钉住 `v0.0.3` 的 release 下载
+- 升级漂移:不做 `self update` 自动刷新;skill 内钉住 `v0.0.4` 的 release 下载
   链接作为版本标记,发布时随 tag 更新。
 
 ### 2.3 skill 内容
@@ -140,7 +140,7 @@
   `gotty run` 返回 id、`screen` 读到首帧、`kill` 收尾。
 - `gotty kill` 落地(DELETE 封装,对齐 `tu kill`),skill 的 `trap` 改为先 kill、
   失败再 `signal SIGKILL` 兜底。
-- `gotty skill` 落地;skill 正文为中文,含钉 `v0.0.3` 的下载链接与可执行模板。
+- `gotty skill` 落地;skill 正文为中文,含钉 `v0.0.4` 的下载链接与可执行模板。
 - `scripts/e2e/skill-smoke.sh` 在本机(Git Bash + jq 1.7.1)与 CI 步骤同时可用:
   成功路径 PASS,错误 `READY_REGEX` 路径按预期失败并打印证据。
 - README / AGENTS / guide 的 `run`/`kill`/`skill`/新选项说明已同步。
