@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gausszhou/gotty/internal/capture"
 	"github.com/gausszhou/gotty/internal/session"
 )
 
@@ -256,4 +257,83 @@ func doGet(t *testing.T, url string) (int, string) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)
+}
+
+// newAgentTestServerFull is newAgentTestServer plus the *Server, for tests that
+// need to observe or fill server-side limits.
+func newAgentTestServerFull(t *testing.T, mirror bool, permitWrite bool) (*httptest.Server, *session.Manager, *Server) {
+	t.Helper()
+	options := &Options{
+		Address:        "127.0.0.1",
+		Port:           "0",
+		TitleFormat:    "test-title",
+		PermitWrite:    permitWrite,
+		DefaultArgs:    []string{},
+		TitleVariables: map[string]interface{}{"hostname": "testhost"},
+	}
+	var manager *session.Manager
+	if mirror {
+		manager = session.NewManager(session.WithMirrorFactory(MirrorFactory(true, 0)))
+	} else {
+		manager = session.NewManager()
+	}
+	srv, err := New(manager, options)
+	if err != nil {
+		t.Fatalf("failed to create server: %s", err)
+	}
+	ts := httptest.NewServer(srv.setupHandlers())
+	t.Cleanup(ts.Close)
+	return ts, manager, srv
+}
+
+// /wait 的客户端正则长度有上限:一个匿名请求不能按 MB 级模式编译。
+func TestAgentWaitRejectsOversizedRegex(t *testing.T) {
+	ts, _ := newAgentTestServer(t, true, true)
+	id := createAgentSession(t, ts, "sleep 5")
+
+	status, resp := doJSON(t, http.MethodPost, ts.URL+"/api/sessions/"+id+"/wait",
+		fmt.Sprintf(`{"regex":%q,"timeout_ms":100}`, strings.Repeat("a", maxWaitRegexBytes+1)))
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%v)", status, resp)
+	}
+	if msg, _ := resp["error"].(string); !strings.Contains(msg, "too long") {
+		t.Fatalf("error = %q, want it to mention the length limit", msg)
+	}
+}
+
+// 并发 wait 有上限:信号量满时应立即 429,而不是再开一个五分钟的长轮询。
+func TestAgentWaitRejectsWhenSaturated(t *testing.T) {
+	ts, _, srv := newAgentTestServerFull(t, true, true)
+	id := createAgentSession(t, ts, "sleep 5")
+
+	for i := 0; i < cap(srv.waitSem); i++ {
+		srv.waitSem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(srv.waitSem); i++ {
+			<-srv.waitSem
+		}
+	}()
+
+	status, resp := doJSON(t, http.MethodPost, ts.URL+"/api/sessions/"+id+"/wait",
+		`{"regex":"never","timeout_ms":100}`)
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 (%v)", status, resp)
+	}
+}
+
+// 鼠标 clicks/amount 有上限:重复序列不是由请求体大小决定的,必须显式拒绝。
+func TestAgentMouseRejectsHugeCounts(t *testing.T) {
+	ts, _ := newAgentTestServer(t, true, true)
+	id := createAgentSession(t, ts, "sleep 5")
+
+	for _, body := range []string{
+		fmt.Sprintf(`{"action":"click","button":"left","col":0,"row":0,"clicks":%d,"force":true}`, capture.MaxClicks+1),
+		fmt.Sprintf(`{"action":"scroll","button":"wheelup","col":0,"row":0,"amount":%d,"force":true}`, capture.MaxScrollAmount+1),
+	} {
+		status, resp := doJSON(t, http.MethodPost, ts.URL+"/api/sessions/"+id+"/mouse", body)
+		if status != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400 (%v)", body, status, resp)
+		}
+	}
 }

@@ -37,6 +37,9 @@ type Server struct {
 	// keepalive overrides the WebSocket liveness thresholds (see keepalive.go).
 	// Zero value = defaultKeepalive; only tests shorten it.
 	keepalive keepaliveConfig
+
+	// waitSem bounds concurrent /wait long-polls (see maxConcurrentWaits).
+	waitSem chan struct{}
 }
 
 // New creates a Server. It validates the embedded index page and parses
@@ -66,6 +69,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		titleTemplate:   titleTemplate,
 		titleStore:      NewTitleStore(options.TitleFile),
 		wsOriginMatcher: originMatcher,
+		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
 }
 

@@ -607,6 +607,9 @@ func TestMouseErrors(t *testing.T) {
 		{"click without button", MouseEvent{Action: MouseClickAction, Col: 0, Row: 0}, ErrMouseButton},
 		{"scroll with plain button", MouseEvent{Action: MouseScrollAction, Button: "left", Col: 0, Row: 0}, ErrMouseButton},
 		{"unknown action", MouseEvent{Action: MouseAction("wiggle"), Button: "left", Col: 0, Row: 0}, ErrMouseAction},
+		{"too many clicks", MouseEvent{Action: MouseClickAction, Button: "left", Col: 0, Row: 0, Clicks: MaxClicks + 1}, ErrMouseCount},
+		{"negative clicks", MouseEvent{Action: MouseClickAction, Button: "left", Col: 0, Row: 0, Clicks: -1}, ErrMouseCount},
+		{"too many scroll steps", MouseEvent{Action: MouseScrollAction, Button: "wheelup", Col: 0, Row: 0, Amount: MaxScrollAmount + 1}, ErrMouseCount},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -356,14 +356,29 @@ func (s *Session) Wait(ctx context.Context, regex *regexp.Regexp, timeout, quiet
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
+	// Snapshot only when the mirror actually changed. Re-copying the grid and
+	// re-rendering the text on every 20 ms tick while the screen is idle kept a
+	// single waiter burning CPU and blocking the output pump on mirrorMu for the
+	// whole wait. mirrorVer is bumped by every output chunk and by a real
+	// resize, so an unchanged version means the rendered text is unchanged too;
+	// quiet detection only needs the last-write timestamp, which is cheap.
+	var snap ScreenSnapshot
+	var lastVer uint64
+	haveSnap := false
+
 	for {
 		s.mirrorMu.Lock()
 		if s.mirror == nil {
 			s.mirrorMu.Unlock()
 			return nil, WaitResult{}, ErrMirrorDisabled
 		}
-		snap := s.mirror.Snapshot()
+		ver := s.mirrorVer
 		lastWrite := s.mirrorLast
+		if !haveSnap || ver != lastVer {
+			snap = s.mirror.Snapshot()
+			lastVer = ver
+			haveSnap = true
+		}
 		s.mirrorMu.Unlock()
 
 		if regex != nil && regex.MatchString(snap.Text) {
