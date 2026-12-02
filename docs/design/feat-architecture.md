@@ -357,13 +357,19 @@ WebSocket 使用 BinaryMessage 帧，终端输出直接传输原始字节（无 
 | 包 | 版本 | 用途 |
 |---|---|---|
 | `vue` | ^3.5 | UI 框架 |
+| `vue-router` | ^4 | 路由（`/capture/:sid` 截图页） |
+| `lucide-vue-next` | ^1.0 | 图标 |
 | `@xterm/xterm` | ^5.5 | 终端模拟器 |
 | `@xterm/addon-fit` | ^0.10 | 终端自适应 |
-| `@xterm/addon-webgl` | ^0.18 | WebGL 渲染 |
+| `@xterm/addon-webgl` | ^0.18 | WebGL 渲染（attached 截图取像素源） |
 | `@xterm/addon-web-links` | ^0.11 | 链接识别 |
+| `@xterm/addon-image` | ^0.9 | 图形协议图片（kitty / sixel / iTerm2 inline） |
+| `@xterm/addon-clipboard` | ^0.2 | OSC 52 剪贴板读写 |
 | `vite` | ^6.0 | 构建工具 |
 | `@vitejs/plugin-vue` | ^5.2 | Vue SFC 支持 |
 | `vite-plugin-css-injected-by-js` | ^3.5 | CSS 内联到 JS |
+| `typescript` | ^5.7 | 类型检查 |
+| `vue-tsc` | ^2.2 | Vue SFC 类型检查 |
 
 ### 8.3 移除的依赖
 

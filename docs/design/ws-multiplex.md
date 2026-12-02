@@ -1,6 +1,6 @@
 # WebSocket 连接复用与二进制路由协议设计
 
-> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`）
+> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定）
 > 关联：`docs/design/feat-architecture.md` §5.2（WebSocket 附着）、§6（二进制协议）
 
 ## 1. 背景与动机
@@ -39,8 +39,8 @@
 
 | 层级 | type | 方向 | payload | 说明 |
 |---|---|---|---|---|
-| 连接级 | `'2'` (0x32) | C→S / S→C | — | Ping / Pong（保活 + RTT 测量） |
-| 会话级 | `'A'` (0x41) | C→S | 可选 JSON `{cols,rows}` | **Attach**：附着到指定会话（抢占语义见 §3） |
+| 连接级 | `'2'` (0x32) | C→S / S→C | — | Ping / Pong（保活 + RTT 测量）。**同字节双向**：C→S 解释为 Ping，S→C 解释为 Pong；客户端收到后不得回 Pong（见 §2.4） |
+| 会话级 | `'A'` (0x41) | C→S | —（客户端发空 payload） | **Attach**：附着到指定会话（抢占语义见 §3）。初始尺寸不由 Attach 携带，而在 `'a'` 之后补发 `'3'` Resize |
 | 会话级 | `'D'` (0x44) | C→S | — | **Detach**：主动分离（关闭视图时发送） |
 | 会话级 | `'a'` (0x61) | S→C | — | Attach OK（此后开始推帧） |
 | 会话级 | `'b'` (0x62) | S→C | 原因短语 | Attach 失败（会话不存在/已销毁） |
@@ -48,7 +48,7 @@
 | 会话级 | `'1'` (0x31) | C→S / S→C | 原始字节 | Input / Output |
 | 会话级 | `'3'` (0x33) | C→S / S→C | JSON / 字符串 | ResizeTerminal / SetWindowTitle |
 | 会话级 | `'4'` (0x34) | S→C | JSON | SetPreferences |
-| 会话级 | `'5'` (0x35) | S→C | JSON | SetReconnect |
+| 会话级 | `'5'` (0x35) | S→C | JSON 秒数 | SetReconnect：断线后自动重连的延迟；服务端未开 `--reconnect` 时不发此帧（= 只弹窗、手动重连） |
 | 会话级 | `'6'` (0x36) | S→C | — | SetReplayDone（附着时输出尾部重放结束的握手标记，客户端据此开启输入上行） |
 
 > 旧单会话协议中"会话由 URL `?session_id=` 指定"的语义取消，改为
@@ -74,9 +74,55 @@
 
 ### 2.4 延迟测量
 
-Ping 仍为**连接级**消息（5 秒周期），RTT 由浏览器
+Ping 仍为**连接级**消息（5 秒周期，见 `multiplexer.ts` 的 `PING_INTERVAL_MS`），RTT 由浏览器
 `performance.now()` 差值实测，展示在激活页签标题左侧（既有功能，
 不受多路复用影响）。
+
+为什么不会出现心跳自激（写在这里，避免日后重复论证）：
+
+- **只有浏览器发起 Ping**；服务端每收到一个 Ping 只回一个 Pong，从不主动 Ping
+  （`ws_handler.go` 的连接级分支只有 `Ping → Pong`）。稳态就是每连接每 5s
+  一来一回，无反馈回路。
+- **`'2'` 两个方向共用同一字节，客户端收到后绝不回 Pong**。这是最容易踩的坑：
+  服务端把任何连接级 `'2'` 都当 Ping 并回 Pong，如果客户端对收到的 Pong 也回
+  一个 Pong，就成无限反射 —— 实测一个回包就能把单连接打到每秒数千帧，直到连接
+  被自己的心跳打满（早期实现正是如此：`handleConnLevel` 用 `type === MSG_PING`
+  判断，而 `MSG_PING` 与 `MSG_PONG` 都是 `0x32`，于是既在回 Pong，又让 RTT 的
+  else 分支成了死代码）。因此客户端只按周期发 Ping，收到 `'2'` 一律按 Pong 处理。
+- **断网期间积压的 Ping 是有界的**：OPEN 状态下调 `send()` 只会把帧排进浏览器
+  发送缓冲（只有 CLOSING/CLOSED 才抛），所以断网 N 秒 ≈ 积压 N/5 个 Ping，恢复
+  瞬间 1:1 涌出同样数量的 Pong —— 时长 10 分钟也才百余帧、几 KB。
+- **`setInterval` 不补发漏掉的节拍**：后台标签页被节流时只会变慢（停 5s 变
+  1min 级），不会在恢复可见时把漏掉的周期一次性补上。
+- **连续 3 个心跳没有 Pong 就判定连接已死**（前台约 15s）：主动断开并走正常
+  `onClose` 路径。否则半开连接（对端消失、TCP 无 FIN）会让界面永远停在
+  "已连接"、重连不会发生，服务端会话也一直停在 `StateRunning`，`--timeout`
+  的空闲淘汰对它不生效。判定用"未回应心跳计数"而不是墙钟时间：后台节流会把
+  周期拉长到分钟级，墙钟判断会把健康连接误杀。
+
+
+### 2.5 断线与重连（存活探测三态）
+
+"连接断了"与"会话没了"是两件事，处置必须分开。重连前先探测会话，按三态走：
+
+| 探测结果 | 判定依据 | 客户端行为 |
+|---|---|---|
+| **alive** | `GET /api/sessions/:id` 成功且 `state != destroyed`、`exited == false` | 重置终端并重附着该会话 |
+| **gone** | 该请求 404，或 `destroyed`/`exited`；凭清单重建时服务端返回错误响应 | `onGone` → "会话已销毁"弹窗 |
+| **unreachable** | 请求本身失败（断网、连接被拒、5xx） | 保持"连接已断开"，退避重试：1s / 2s / 4s …，上限 30s |
+
+要点：
+
+- **探测失败 ≠ 会话消失**。早期实现把两者都收敛成 `null`：服务端重启超过
+  `--reconnect-time`（默认 10s）时，自动重连会走进"重建 → 重建也失败"，
+  最终判 gone —— 弹窗只剩"关闭"，而那个会话其实还在服务端跑着。现在只有
+  服务端**明确否认**才判 gone。
+- 重建（复活）也走同一套区分：`createSession` 抛 `APIError`（服务端拒绝，
+  如命令非法）才算 gone；连不上服务端仍是 unreachable。
+- 自动重连仍由服务端 `'5' SetReconnect` 授权（`--reconnect` / `--reconnect-time`）；
+  未授权时只有用户点"重新连接"才发起。一旦发起，退避重试对两者一视同仁
+  —— 用户点过一次就说明他希望接上，服务端恢复后自动接上比让他反复点更合理。
+- 被抢占是唯一**不重试**的断开（§3.2）：两个客户端互相抢占没有稳态。
 
 ## 3. 会话附着与抢占
 
@@ -95,10 +141,10 @@ Ping 仍为**连接级**消息（5 秒周期），RTT 由浏览器
 沿用既有规则（每会话同窗口期只有 1 个附着者，新附着抢占旧附着）：
 
 1. `Session.Attach` 锁内检查：若会话已 `RUNNING`（被其他连接附着），
-   **新 Attach 立即接管**：关闭旧通道（`io.Closer`），记录 `attachSeq++`
+   **新 Attach 立即接管**：关闭旧通道（`io.Closer`），记录 `attachEpoch++`
    作为所有权令牌；
 2. 旧通道被关闭 → 旧桥接循环退出，其 `defer` 仅在**自己仍是当前
-   owner**（`attachSeq` 未变）时才把状态退回 `IDLE` —— 杜绝抢占瞬间
+   owner**（`attachEpoch` 未变）时才把状态退回 `IDLE` —— 杜绝抢占瞬间
    旧 Attach 误改新 Attach 状态；
 3. 被抢占的旧通道在其同一 WS 连接上收到 `'E' status=0x01`
    （被抢占）事件帧；前端据此显示"会话已被其他客户端接管"弹窗，
@@ -130,26 +176,30 @@ internal/api/ws_handler.go
 ## 5. 前端架构
 
 ```
-utils/multiplexer.ts(新)   单 WS 连接:认证/帧编解码/Ping/按 sid 分发
-                              attach(sid)→Promise; 事件('E')回调
-utils/session-channel.ts(新) implements Connection(webtty 既有接口)
-                              读队列 + 编码写;被抢占→onClose(4000 语义)
-utils/webtty.ts            不变:输入/输出/重连逻辑继续走 Connection 接口
-components/TerminalPane.vue  改用全局 Multiplexer.attach(sid) 建立通道,
-                             断开/抢占事件 → 既有弹窗状态机
+utils/multiplexer.ts(新)      单 WS 连接:帧编解码/Ping/按 sid 分发
+                                attach(sid)→Promise; 连接级事件回调
+utils/session-channel.ts(新)  单会话通道:读帧→xterm、输入门控、
+                               重连/抢占/销毁处置
+utils/api.ts                  probeSession 三态探测(见 §2.5) + 幂等/复活创建
+components/TerminalPane.vue   改用全局 multiplexer.attach(sid) 建立通道,
+                               断开/抢占事件 → 弹窗状态机
 ```
 
 - 全局唯一 `Multiplexer`（每页一条 WS），多个常驻 `TerminalPane`
   共享；
-- 连接级断线 → 所有通道 `onClose` → 各视图弹"连接已断开"；
-- 被抢占 → `onClose(4000)` → "会话已被其他客户端接管"弹窗；
+- 连接级断线 → 所有通道 `onDisconnect` → 各视图弹"连接已断开"，通道保持
+  注册，重连后由 `onopen` 统一重附着；
+- 被抢占（`'E' 0x01`）→ 同一个 `onDisconnect` → "会话已被其他客户端接管"
+  弹窗，**刻意不自动重连**（避免两客户端互相抢占的死循环）；
 - 会话销毁（`'E' 0x02`）→ `onGone` → "会话已销毁"弹窗。
 
 ## 6. 边界与异常
 
 | 场景 | 行为 |
 |---|---|
-| 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗（可重新连接/自动重连，既有机制） |
+| 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗：服务端开了 `--reconnect` 则按 `'5'` 的秒数自动重连，否则等用户点"重新连接" |
+| 重连时服务端不可达 | 会话探测分三态（§2.5）：**确认**会话已消失才判 gone；探测失败只退避重试（1s 起、上限 30s），不判死 |
+| 半开连接（对端已消失，TCP 无 FIN） | 客户端连续 3 个心跳无 Pong（前台约 15s）即主动断开 → 弹"连接已断开"并按 `--reconnect` 重连；服务端侧仍无读超时（已知缺口） |
 | Attach 不存在的会话 | `'b'` 错误 → 视图显示"会话已销毁或不存在" |
 | 同一连接重复 Attach 同一 sid | 幂等：直接返回 `'a'`（不产生第二次桥接） |
 | 视图关闭（✕/弹窗关闭） | 发送 `'D'`，服务端释放通道；会话保留在服务端 |
@@ -172,7 +222,7 @@ components/TerminalPane.vue  改用全局 Multiplexer.attach(sid) 建立通道,
 ## 8. 分步实施
 
 1. `internal/terminal/protocol.go`：路由帧编解码 + 新类型常量；
-2. `internal/session/session.go`：抢占（`attachSeq` owner 机制）；
+2. `internal/session/session.go`：抢占（`attachEpoch` owner 机制）；
 3. `internal/api/ws_handler.go`：单连接路由循环 + virtualConn；
 4. 服务端测试（§7）；
 5. 前端：`multiplexer.ts` + `session-channel.ts`，`TerminalPane` 适配；
