@@ -16,6 +16,7 @@ import {
     MSG_CAPTURE_RESULT,
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
+    SERVER_UNREACHABLE,
     saneSize,
 } from './ws'
 import type { TermHandle, WSHooks, WSWrapper } from './ws'
@@ -32,6 +33,9 @@ const REPLAY_PARSE_MAX_MS = 600
 // CAPTURE_CHUNK:每个 CaptureResult 帧携带的 base64 字符数。路由帧 payload
 // 上限 64 KiB,留足 JSON 头余量后取 24000。
 const CAPTURE_CHUNK = 24000
+// RETRY_MAX_MS:探测不到服务端时的退避上限。会话状态未知只能重试,但退避
+// 要有上界,否则长时间断网会攒下一堆定时器同时醒来。
+const RETRY_MAX_MS = 30_000
 
 // SessionChannel 是一条逻辑会话通道的浏览器侧桥接:它绑定一个 TermHandle
 // (xterm 能力),把服务端帧翻译成终端写/标题/握手事件,把终端输入/尺寸翻译成
@@ -51,6 +55,8 @@ class SessionChannel {
     private inputEnabled = false
     private closed = false
     private reconnectSeconds = 0
+    // 连续"探测不到服务端"的次数,用于指数退避;成功附着后清零。
+    private reconnectAttempt = 0
 
     private gateTimer: ReturnType<typeof setTimeout> | null = null
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -108,6 +114,8 @@ class SessionChannel {
     // 一次初始尺寸(PTY 据此从服务端默认尺寸切换到客户端真实尺寸)。
     onAttached(): void {
         this.hooks.onConnect?.()
+        // 附着成功 = 本轮断线结束:清掉落后的退避计数。
+        this.reconnectAttempt = 0
         const { columns, rows } = this.term.info()
         if (saneSize(columns, rows)) {
             this.mux.send(this.sid, MSG_RESIZE, JSON.stringify({ columns, rows }))
@@ -251,17 +259,57 @@ class SessionChannel {
         }
     }
 
-    // reconnect:手动重连(弹窗"重连"按钮)。先确认会话仍存活(resolveSession
-    // 可在消失时直接重建同 id),再经 Multiplexer 重附着本通道。
+    // reconnect:重连(自动定时器或弹窗"重连"按钮)。第一步永远先探测会话
+    // 是否还在,三态决定下一步:
+    //   alive       —— 重置终端并重附着
+    //   gone        —— onGone(会话确实没了,重建也失败)
+    //   unreachable —— 服务端暂时问不到(重启中/断网):保持"已断开"并退避
+    //                  重试。这里绝不能判成 gone:那会把一次服务重启变成
+    //                  不可恢复的终态,而会话其实还在服务端跑着。
     async reconnect(): Promise<void> {
         this.clearTimers()
-        const id = await this.hooks.resolveSession?.()
-        if (id === null || id === undefined) {
+        if (this.closed) return
+        const res = await this.hooks.resolveSession?.()
+        // 探测是异步的:期间视图可能已被关闭(通道 unregister),此时不该再
+        // 回调或排重试。
+        if (this.closed) return
+        // 没有探测钩子(不常见):无法判断,直接尝试重附着。
+        if (!res || res.kind === 'alive') {
+            this.reconnectAttempt = 0
+            this.term.reset()
+            this.mux.reconnectNow(this.sid)
+            return
+        }
+        if (res.kind === 'gone') {
             this.hooks.onGone?.()
             return
         }
-        this.term.reset()
-        this.mux.reconnectNow(this.sid)
+        // 探测失败:把视图从"connecting"拉回"disconnected",否则用户点了
+        // 重连后弹窗消失、只剩一块黑屏,而服务端可能几十秒都还没回来。
+        this.hooks.onDisconnect?.(SERVER_UNREACHABLE)
+        this.scheduleReconnectRetry()
+    }
+
+    // scheduleReconnectRetry:探测不到服务端时退避重试(1s 起、翻倍、上限
+    // 30s)。自动重连与手动重连都走这里 —— 用户点过一次"重连"就意味着
+    // 他希望接上,服务端恢复后自动接上比让他反复点更合理。
+    private scheduleReconnectRetry(): void {
+        if (this.closed) return
+        this.reconnectAttempt++
+        const base = Math.max(1, this.reconnectSeconds || 1) * 1000
+        // 2^n 最多 32 倍,再被 RETRY_MAX_MS 兜住,避免 n 很大时溢出。
+        const exp = Math.min(this.reconnectAttempt - 1, 5)
+        const delay = Math.min(base * 2 ** exp, RETRY_MAX_MS)
+        logger.info(
+            'mux',
+            'session probe unreachable (sid=%s), retry #%d in %dms',
+            this.sid,
+            this.reconnectAttempt,
+            delay,
+        )
+        this.reconnectTimer = setTimeout(() => {
+            void this.reconnect()
+        }, delay)
     }
 
     // unregister:通道级释放(Detach/AttachErr)。摘除终端回调、标记关闭。

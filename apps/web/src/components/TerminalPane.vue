@@ -29,9 +29,9 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import Terminal from './Terminal.vue'
-import { type TermHandle, type WSWrapper } from '../utils/ws'
+import { SERVER_UNREACHABLE, type TermHandle, type SessionResolution, type WSWrapper } from '../utils/ws'
 import { multiplexer } from '../utils/multiplexer'
-import { getSession, createSession } from '../utils/api'
+import { probeSession, createSession, APIError } from '../utils/api'
 import { t } from '../utils/i18n'
 import { findManifestEntry, upsertManifest } from '../utils/manifest'
 import { logger } from '../utils/logger'
@@ -65,21 +65,25 @@ const overlayMessage = ref('')
 
 let wsWrapper: WSWrapper | null = null
 
-// resolveSession 确认绑定会话仍然存活。会话已销毁/消失时(空闲淘汰、
-// 其他设备销毁、进程退出),用清单记录**直接重建**(服务端复活同 id),
-// 而不是报"会话已销毁";重建也失败才返回 null。
-const resolveSession = async (): Promise<string | null> => {
-    const session = await getSession(props.sessionId)
-    if (session && session.state !== 'destroyed' && !session.exited) {
-        return session.id
-    }
+// resolveSession 确认绑定会话是否仍在,返回三态结果(见 ws.ts 的
+// SessionResolution):
+//   alive       —— 直接附着
+//   gone        —— 凭清单记录重建同 id(服务端复活),重建被拒才算消失
+//   unreachable —— 探测本身失败:会话状态未知,交给上层退避重试
+const resolveSession = async (): Promise<SessionResolution> => {
+    const probe = await probeSession(props.sessionId)
+    if (probe.kind === 'alive') return { kind: 'alive', id: probe.session.id }
+    if (probe.kind === 'unreachable') return { kind: 'unreachable' }
     return rebuildSession()
 }
 
 // rebuildSession:凭清单中的 command/args 重新创建同 id 会话。
 // 服务端有记录则复活(记录命令,run_count+1);无清单条目时用默认命令。
 // 重建成功后把会话加回本设备清单(可能已被轮询清理),保持清单一致。
-async function rebuildSession(): Promise<string | null> {
+//
+// 失败要分两类:服务端给出错误响应(命令非法等)说明复活真的不可行 →
+// gone;连不上服务端 → unreachable —— 会话本身可能还在,不能判死。
+async function rebuildSession(): Promise<SessionResolution> {
     const entry = findManifestEntry(props.sessionId)
     logger.info('attach', 'session %s gone, rebuilding (command=%s)', props.sessionId, entry?.command ?? '(default)')
     try {
@@ -92,10 +96,14 @@ async function rebuildSession(): Promise<string | null> {
             lastSeen: Date.now(),
         })
         logger.info('attach', 'session rebuilt: %s', s.id)
-        return s.id
+        return { kind: 'alive', id: s.id }
     } catch (err) {
+        if (!(err instanceof APIError)) {
+            logger.warn('attach', 'rebuild failed (server unreachable?) session=%s: %s', props.sessionId, err)
+            return { kind: 'unreachable' }
+        }
         logger.warn('attach', 'failed to rebuild session=%s: %s', props.sessionId, err)
-        return null
+        return { kind: 'gone' }
     }
 }
 
@@ -113,31 +121,72 @@ const termHandle: TermHandle = {
     capture: () => terminalRef.value!.capture(),
 }
 
-function attach() {
-    connState.value = 'connecting'
-    overlayMessage.value = ''
+// ── 附着期退避重试(服务端暂不可达时) ────────────────────────────────
+// 与 session-channel 的通道级退避同一策略:1s 起、翻倍、上限 30s。
+// 只管"还没建立通道"的首次附着;通道已存在后的重连由 channel 自己退避。
+const RETRY_MAX_MS = 30_000
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryAttempt = 0
+
+function clearRetryTimer() {
+    if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+    }
+}
+
+function scheduleAttachRetry() {
+    retryAttempt++
+    const delay = Math.min(1000 * 2 ** Math.min(retryAttempt - 1, 5), RETRY_MAX_MS)
+    logger.info('attach', 'server unreachable, retry #%d in %dms (session=%s)', retryAttempt, delay, props.sessionId)
+    clearRetryTimer()
+    retryTimer = setTimeout(() => attach(true), delay)
+}
+
+// attach 建立(或重建)通道。silent=true 时不重置连接态与弹窗文案 ——
+// 退避重试的每次尝试都不该让"已断开"弹窗闪一下再消失。
+function attach(silent = false) {
+    if (!silent) {
+        // 用户手动点击/首次挂载:收起此前排的退避重试,避免两条重试链并存。
+        clearRetryTimer()
+        connState.value = 'connecting'
+        overlayMessage.value = ''
+    }
     logger.info('attach', 'attach session=%s', props.sessionId)
 
     void (async () => {
-        const sid = await resolveSession()
-        if (sid === null) {
+        const res = await resolveSession()
+        if (res.kind === 'unreachable') {
+            // 服务端暂时不可达(启动中/重启中):会话状态未知,不能判死,
+            // 保持"已断开"并退避重试,服务端恢复后自动接上。
+            logger.warn('attach', 'server unreachable (session=%s)', props.sessionId)
+            connState.value = 'disconnected'
+            overlayMessage.value = t('dialog.unreachable')
+            emit('latency', null)
+            scheduleAttachRetry()
+            return
+        }
+        if (res.kind === 'gone') {
             logger.warn('attach', 'session gone (session=%s)', props.sessionId)
             connState.value = 'gone'
             overlayMessage.value = t('dialog.goneMsg')
             emit('latency', null)
             return
         }
-        logger.info('attach', 'session resolved ok (session=%s)', sid)
+        logger.info('attach', 'session resolved ok (session=%s)', res.id)
 
-        wsWrapper = await multiplexer.attach(sid, termHandle, {
+        wsWrapper = await multiplexer.attach(res.id, termHandle, {
             onConnect: () => {
                 logger.info('attach', 'connected (session=%s)', props.sessionId)
+                clearRetryTimer()
+                retryAttempt = 0
                 connState.value = 'connected'
             },
             onDisconnect: (message) => {
                 logger.warn('attach', 'disconnected (session=%s): %s', props.sessionId, message)
                 connState.value = 'disconnected'
-                overlayMessage.value = message
+                // 服务端暂时不可达是标记而非文案:换成当前语言的提示
+                overlayMessage.value = message === SERVER_UNREACHABLE ? t('dialog.unreachable') : message
                 emit('latency', null)
             },
             onGone: () => {
@@ -199,6 +248,7 @@ watch(
 
 onBeforeUnmount(() => {
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
+    clearRetryTimer()
     wsWrapper?.close()
     emit('latency', null)
 })

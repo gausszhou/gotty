@@ -29,6 +29,23 @@ import { SessionChannel } from './session-channel'
 // decodeRoute 解码回全零,sid 经 isConnLevel 判定为连接级。
 const CONN_LEVEL_SID = '\u0000'.repeat(16)
 
+// PING_INTERVAL_MS:连接级心跳周期(保活 + RTT 测量)。与 docs/design/
+// ws-multiplex.md §2.3/§2.4 的 5 秒保持一致 —— 改这里也要改文档。
+// 为什么不更频繁:终端输入本身在持续产生流量,心跳只需兜住"完全空闲的
+// 连接不被中间设备悄悄回收";5s 对 RTT 展示也够用。
+const PING_INTERVAL_MS = 5000
+
+// PONG_MISS_LIMIT:连续"发出但没收到回应"的心跳数上限,达到即判定连接已死
+// (半开 / 黑洞路由),主动断开走正常 onClose 路径。
+//
+// 为什么用计数而不是"多久没收到 Pong"的墙钟判断:后台标签页的定时器会被
+// 浏览器节流(5s 可能变成 1min 级),墙钟差值会把一个**健康但被节流**的连接
+// 误判成半开 —— 因为期间本来就没发心跳,自然也没有 Pong。计数只在"发了没回"
+// 时增长,节流下增长得更慢而已。
+//
+// 取 3:偶发丢一两个包不误杀,而前台场景下最多 ~15s 就能发现死连接。
+const PONG_MISS_LIMIT = 3
+
 // Multiplexer 拥有单条 WebSocket,并维护 sid -> SessionChannel 的路由表。
 class Multiplexer {
     private ws: WebSocket | null = null
@@ -39,6 +56,8 @@ class Multiplexer {
 
     private pingTimer: ReturnType<typeof setInterval> | null = null
     private pendingPingAt: number | null = null
+    // 自上次收到 Pong 以来已发出、尚未被回应的心跳数(存活判定,见 PONG_MISS_LIMIT)。
+    private pingsSincePong = 0
 
     // attach 绑定一条逻辑通道到会话 sid。确保底层 WS 已连接后注册通道并
     // 发送 Attach 帧;服务端回 AttachOK 时 resolve 出 WSWrapper(并触发
@@ -117,15 +136,27 @@ class Multiplexer {
             this.ws = ws
 
             ws.onopen = () => {
+                // 已经不是当前连接(被更早的 error/重连替换掉):旧 socket 的
+                // 任何事件都必须整段忽略,否则它会用旧状态覆盖新连接。
+                if (this.ws !== ws) return
                 this.connectPromise = null
                 this.startPing()
                 // 整条连接(重)开:重附着所有已注册通道(各自会重新握手 + 重新门控输入)。
                 for (const ch of this.channels.values()) ch.reattach()
                 resolve()
             }
-            ws.onmessage = (ev) => this.onMessage(ev)
-            ws.onclose = (ev) => this.onClose(ev)
+            ws.onmessage = (ev) => {
+                if (this.ws !== ws) return
+                this.onMessage(ev)
+            }
+            ws.onclose = (ev) => {
+                // 同 onopen:stale socket 的 close 既不能清掉新连接的心跳,
+                // 也不能把通道误报成"已断开"。
+                if (this.ws !== ws) return
+                this.onClose(ev)
+            }
             ws.onerror = () => {
+                if (this.ws !== ws) return
                 // 真实 code/reason 由紧随的 onclose 给出;此处仅终止首次连接 Promise。
                 if (this.connectPromise) {
                     this.connectPromise = null
@@ -157,16 +188,25 @@ class Multiplexer {
     }
 
     private handleConnLevel(type: number): void {
-        if (type === MSG_PING) {
-            // 回 Pong(连接级 sid 全 0),供服务端保活。
-            this.send(CONN_LEVEL_SID, MSG_PONG)
-        } else if (type === MSG_PONG) {
-            if (this.pendingPingAt !== null) {
-                const rtt = Math.round(performance.now() - this.pendingPingAt)
-                this.pendingPingAt = null
-                for (const ch of this.channels.values()) ch.reportLatency(rtt)
-            }
+        // 连接级 '2' 在协议里两个方向共用同一个字节(C→S Ping / S→C Pong),
+        // 所以这里**只能**按"服务端 Pong"处理:服务端从不主动 Ping(见
+        // internal/api/ws_handler.go 的连接级分支,只做 Ping→Pong)。
+        //
+        // 绝不能在这里回 Pong:服务端把任何连接级 '2' 都当 Ping 并回一个
+        // Pong,于是"收到 Pong → 回 Pong → 又收到 Pong"会无限反射 —— 实测
+        // 一个回包就把单连接打到每秒数千帧,直到连接被自己打满。此前这里
+        // 用 `type === MSG_PING` 判断(而 MSG_PING 与 MSG_PONG 都是 0x32),
+        // 正好踩中:既在回 Pong,又让 RTT 的 else 分支成了死代码。
+        if (type !== MSG_PONG) {
+            logger.warn('mux', 'unexpected connection-level frame 0x%s', type.toString(16))
+            return
         }
+        // 收到回应 = 连接活着:清零未回应心跳计数。
+        this.pingsSincePong = 0
+        if (this.pendingPingAt === null) return
+        const rtt = Math.round(performance.now() - this.pendingPingAt)
+        this.pendingPingAt = null
+        for (const ch of this.channels.values()) ch.reportLatency(rtt)
     }
 
     private dispatch(sid: string, type: number, payload: Uint8Array): void {
@@ -194,24 +234,56 @@ class Multiplexer {
     }
 
     private onClose(ev: CloseEvent): void {
+        this.teardown(disconnectMessage(ev.code, ev.reason), ev.code)
+    }
+
+    // teardown:连接失效的统一收敛点(真实 close 与心跳超时共用)。
+    // 必须把 this.ws 摘成 null:浏览器 WebSocket 没有 terminate(),close() 在
+    // 半开连接上可能迟迟不回调 onclose。先摘引用并自己收尾,才能保证"界面
+    // 立刻显示断开、重连立刻能建新连接",而旧 socket 迟到的事件会被 open()
+    // 里的 `this.ws !== ws` 守卫丢弃。
+    private teardown(message: string, code: number): void {
         this.clearPing()
         this.connectPromise = null
-        const message = disconnectMessage(ev.code, ev.reason)
-        logger.info('mux', 'connection closed code=%d msg=%s', ev.code, message)
+        this.ws = null
+        logger.info('mux', 'connection down code=%d msg=%s', code, message)
         // 连接整体断开:所有通道收 onDisconnect(各自按 reconnectSeconds 安排重连)。
         // 通道保持注册,以便重连后 onopen 重新附着它们。
         for (const ch of this.channels.values()) ch.onConnClose(message)
     }
 
+    // markDead:连续 PONG_MISS_LIMIT 个心跳没有回应 → 判定连接已死(半开/黑洞)。
+    // 不主动断开的话,这个"已死"的连接会让界面一直显示已连接、重连也不会发生,
+    // 而服务端会话会停在 StateRunning,--timeout 的空闲淘汰对它永远不生效。
+    private markDead(): void {
+        const ws = this.ws
+        logger.warn('mux', 'heartbeat lost (%d pings without pong), dropping connection', this.pingsSincePong)
+        this.teardown(disconnectMessage(1006, ''), 1006)
+        try {
+            // 尽力关闭底层连接(半开时可能只走到 CLOSING/CLOSED),让服务端
+            // 读循环报错并释放这条连接上的逻辑通道。
+            ws?.close()
+        } catch {
+            // 已经 CLOSING/CLOSED:忽略
+        }
+    }
+
     private startPing(): void {
         this.clearPing()
-        // 立即测一次延迟(不等首个周期),之后每 2s 心跳保活 + 刷新 RTT。
+        // 立即测一次延迟(不等首个周期),之后每 PING_INTERVAL_MS 心跳保活 + 刷新 RTT。
+        this.pingsSincePong = 1
         this.pendingPingAt = performance.now()
         this.send(CONN_LEVEL_SID, MSG_PING)
         this.pingTimer = setInterval(() => {
+            // 存活判定放在发新包之前:连续没回应就直接断开,不再往黑洞里灌帧。
+            if (this.pingsSincePong >= PONG_MISS_LIMIT) {
+                this.markDead()
+                return
+            }
+            this.pingsSincePong++
             this.pendingPingAt = performance.now()
             this.send(CONN_LEVEL_SID, MSG_PING)
-        }, 2000)
+        }, PING_INTERVAL_MS)
     }
 
     private clearPing(): void {
@@ -220,6 +292,7 @@ class Multiplexer {
             this.pingTimer = null
         }
         this.pendingPingAt = null
+        this.pingsSincePong = 0
     }
 
     private makeWrapper(channel: SessionChannel): WSWrapper {

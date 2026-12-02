@@ -37,6 +37,11 @@ const EVENT_DESTROYED = 0x02 // 会话已销毁
 const ROUTE_SESSION_ID_LEN = 16
 const ROUTE_HEADER_LEN = ROUTE_SESSION_ID_LEN + 1 + 2
 
+// SERVER_UNREACHABLE:通道探测不到服务端时回给视图的**标记**(不是可直接
+// 展示的文案)。视图识别它后换成当前语言的提示(见 TerminalPane 的
+// onDisconnect),这样"服务端暂时不可达"只有一条语言无关的信号。
+export const SERVER_UNREACHABLE = 'server unreachable, retrying'
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -65,9 +70,21 @@ export interface WSHooks {
     // 置 window.__gottyCaptureReady,供无头浏览器(capture browser 引擎)
     // 轮询后截图。
     onReady?: () => void
-    // 自动重连前确认会话仍存活;返回 null 则停止重连。
-    resolveSession?: () => Promise<string | null>
+    // 重连(自动/手动)前确认会话是否仍在,三态见 SessionResolution。
+    resolveSession?: () => Promise<SessionResolution>
 }
+
+// SessionResolution 是重连前的会话探测结果(由 utils/api.ts 的
+// probeSession 加上"凭清单重建"推导):
+//
+//   alive       直接(重)附着
+//   gone        会话确实没了(不存在/已销毁/重建被拒)→ onGone
+//   unreachable 探测失败,会话状态未知(服务端重启中/断网)→ 退避重试,
+//               绝不能判成 gone,否则一次重启就把断线变成终态
+export type SessionResolution =
+    | { kind: 'alive'; id: string }
+    | { kind: 'gone' }
+    | { kind: 'unreachable' }
 
 export interface WSWrapper {
     close(): void

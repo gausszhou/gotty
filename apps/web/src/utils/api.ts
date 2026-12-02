@@ -85,6 +85,34 @@ export async function getSession(id: string): Promise<SessionInfo | null> {
     }
 }
 
+// SessionProbe 是三态探测结果 —— 关键在于把"服务端说没有"与"没问到服务端"
+// 分开:
+//   alive       —— 服务端明确回答会话存在且未销毁
+//   gone        —— 服务端明确回答不存在(404),或已销毁/进程已退出
+//   unreachable —— 探测本身失败(断网、服务重启中、5xx),会话状态未知
+//
+// 混用这两种失败会让一次服务重启变成不可恢复的终态:重连时把"问不到"
+// 当成"已消失",前端就切到"会话已销毁"弹窗(只剩关闭按钮,没有重连),
+// 而那个会话其实还在服务端跑着。
+export type SessionProbe =
+    | { kind: 'alive'; session: SessionInfo }
+    | { kind: 'gone' }
+    | { kind: 'unreachable'; error: unknown };
+
+// probeSession 查询单个会话,保留失败原因而不是像 getSession 那样一律
+// 回 null。404 是服务端唯一明确的"该会话不存在";其余错误只能说明这次
+// 没问到,不能据此判死。
+export async function probeSession(id: string): Promise<SessionProbe> {
+    try {
+        const session = await fetchJSON<SessionInfo>(`/api/sessions/${id}`);
+        if (session.state === 'destroyed' || session.exited) return { kind: 'gone' };
+        return { kind: 'alive', session };
+    } catch (err) {
+        if (err instanceof APIError && err.status === 404) return { kind: 'gone' };
+        return { kind: 'unreachable', error: err };
+    }
+}
+
 export async function destroySession(id: string): Promise<void> {
     try {
         await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
