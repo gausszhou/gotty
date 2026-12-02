@@ -1,7 +1,8 @@
 // GoTTY README 截图录制器 —— 浏览器级交互流程 GIF 生成(零第三方依赖,Node 18+)
 //
 // 沉淀为可复用脚本:录制"基本功能交互流程"(空态 → 创建 → 键入 → 多页签 → 切换
-// → 销毁 → 刷新恢复),产出连续 PNG 帧 + 关键态快照 + 可选 GIF(screenshot.gif)。
+// → 设置[暗色主题 + English] → 销毁 → 刷新恢复),产出连续 PNG 帧 + 关键态快照 +
+// 可选 GIF(screenshot.gif)。
 //
 // 前置条件:
 //   1) 构建并启动最新服务(端口与 APP 常量一致,默认 8081):
@@ -234,7 +235,33 @@ await snap('switch-back-tab1')
 await assertRows('tab1 still shows ls output after switching', ['ls -la', 'total'])
 step('switch-tab1')
 
-// 6. 销毁第二个页签(活动会话保持 tab1)
+// 6. 设置弹窗:切暗色主题 + 切 English —— 设置项是图片里最容易漏掉的一块,
+//    而截图(gif)要展示的不只是终端,还有界面主题与多语言。改完不撤回:
+//    后面的销毁/刷新步骤顺带证明偏好能跨刷新保持。
+await evalJS(`document.querySelector('.tab-actions:not(.tab-actions-left) .icon-btn').click(); true`)
+await waitFor('settings modal', `!!document.querySelector('.settings-dialog')`)
+await sleep(900)
+await snap('settings-open')
+// 主题:第 1 组选项的 [跟随系统, 暗色, 亮色] → 点暗色
+await evalJS(`document.querySelectorAll('.settings-section')[0].querySelectorAll('.option-btn')[1].click(); true`)
+await waitFor('dark theme applied', `document.documentElement.dataset.theme === 'dark'`)
+console.log('ASSERT theme switch: PASS (data-theme=dark)')
+await sleep(900)
+await snap('settings-dark')
+// 语言:第 2 组选项的 [跟随系统, 中文, English] → 点 English
+await evalJS(`document.querySelectorAll('.settings-section')[1].querySelectorAll('.option-btn')[2].click(); true`)
+await waitFor('english applied', `document.documentElement.lang === 'en'`)
+const settingsTitle = await evalJS(`document.querySelector('.settings-title').textContent`)
+console.log(`ASSERT lang switch: PASS (title=${JSON.stringify(settingsTitle)})`)
+await sleep(900)
+await snap('settings-dark-en')
+await evalJS(`document.querySelector('.settings-close').click(); true`)
+await waitFor('settings closed', `!document.querySelector('.settings-dialog')`)
+await sleep(900)
+await snap('settings-applied')
+step('settings-applied')
+
+// 7. 销毁第二个页签(活动会话保持 tab1)
 await evalJS(`document.querySelectorAll('.tab')[1].querySelector('.tab-close').click(); true`)
 await waitFor('tab1only', `document.querySelectorAll('.tab').length === 1`)
 await sleep(1400)
@@ -242,8 +269,10 @@ await snap('tab2-destroyed')
 await assertRows('tab1 intact after destroy', ['ls -la', 'total'])
 step('tab2-destroyed')
 
-// 7. 刷新 → 恢复最近存活会话(同 id 重附着,输出重放回同屏)
+// 8. 刷新 → 恢复最近存活会话(同 id 重附着,输出重放回同屏)
 await hardReload()
+await waitFor('settings persisted', `document.documentElement.dataset.theme === 'dark' && document.documentElement.lang === 'en'`)
+console.log('ASSERT settings persisted after reload: PASS (dark + en)')
 await waitFor('resume tab', `document.querySelectorAll('.tab').length === 1`)
 await waitFor('resume rows', `(() => {
     const p = document.querySelector('.terminal-pane');
@@ -266,8 +295,11 @@ console.log(`DONE frames=${frames.length} -> ${OUT}/`)
 
 if (DO_GIF) {
     console.log('assembling GIF via ImageMagick...')
-    // 注意:IM7 的 -layers Optimize 会把帧延迟清零;-delay 必须放在输入文件之前
-    execSync(`magick -delay 12 ${OUT}/frame-*.png -colors 256 -layers Optimize ${GIF_OUT}`, {
+    // 注意 1:IM7 的 -layers Optimize 会把帧延迟清零;-delay 必须放在输入文件之前。
+    // 注意 2:必须 -dither None。界面截图是大面积平色 + 设置弹窗的半透明遮罩,
+    // 默认的误差扩散抖动会把这些区域打成噪点(暗色主题下尤其明显),关掉后
+    // 既干净又更小。
+    execSync(`magick -delay 12 ${OUT}/frame-*.png -dither None -colors 256 -layers Optimize ${GIF_OUT}`, {
         shell: '/bin/bash',
         stdio: 'inherit',
     })

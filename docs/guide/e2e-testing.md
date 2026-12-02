@@ -63,6 +63,7 @@ const ws = new WebSocket(page.webSocketDebuggerUrl)
 |---|---|
 | `scripts/e2e/manifest-flow.mjs` | boot 空清单停空态卡片(不自动创建)→ 点卡片创建 → ＋ 新建 → 销毁(清单条目移除)→ 轮询无僵尸 → 刷新恢复 |
 | `scripts/e2e/resilience.mjs` | 空态卡片点击创建;会话已销毁 → TerminalPane 自动重建(服务端复活) |
+| `scripts/e2e/exit-switch.mjs` | 页签里 `exit`:页签消失后自动切到最近使用的页签(MRU,不是相邻页签);最后一个页签退出 → 空态卡片、无残留 pane |
 
 临时探索脚本(未沉淀的)可放 `/tmp/cdp-*.mjs`,但**结论场景请沉淀回 `scripts/e2e/`**。
 
@@ -70,7 +71,7 @@ const ws = new WebSocket(page.webSocketDebuggerUrl)
 
 `screenshot.gif` 由 `scripts/screenshot-record.mjs` 录制,不再是手工截屏:
 
-- 场景:空态卡片 → 创建 → `cd` + `ls` → ＋ 新建 → `echo` → 页签切换 → 销毁 → 刷新恢复(重附着逐像素复现)
+- 场景:空态卡片 → 创建 → `cd` + `ls` → ＋ 新建 → `echo` → 页签切换 → 设置(暗色主题 + English,并断言 `data-theme`/`lang` 与弹窗标题)→ 销毁 → 刷新恢复(重附着逐像素复现,且主题/语言偏好跨刷新保持)
 - 前置:新版服务 `./build/gotty serve --port 8081`;headless Chrome `--disable-webgl`
   (无头环境第二个 WebGL 画布不绘制,禁用后回退 DOM 渲染器,两个终端都可见且
   内容可经 `.xterm-rows` 断言);见脚本头部注释的完整启动命令。
