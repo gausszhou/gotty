@@ -274,6 +274,16 @@ func (server *Server) serveMonitorHandshake(r *http.Request, conn *websocket.Con
 	}
 
 	log.Printf("Monitor attached to %s from %s", sess.ID(), r.RemoteAddr)
+
+	// A monitor connection can go half-open just like an attached one, and it
+	// holds a mirror subscription; probe it with control pings as well.
+	watchCtx, stopWatch := context.WithCancel(r.Context())
+	defer stopWatch()
+	go watchConnection(watchCtx, conn, server.keepaliveOrDefault(), func(misses int) {
+		log.Printf("Monitor %s: no pong after %d pings, closing half-open connection", sess.ID(), misses)
+		_ = conn.CloseNow()
+	})
+
 	server.serveMonitor(r.Context(), conn, sess, monitorFPS(r.URL.Query()))
 	log.Printf("Monitor detached from %s", sess.ID())
 }
