@@ -51,7 +51,7 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | 参数 | 说明 |
 | --- | --- |
 | `-p, --port` | 监听端口（默认 `9049`） |
-| `-a, --address` | 监听地址（默认 `0.0.0.0`） |
+| `-a, --address` | 监听地址（默认 `127.0.0.1`，仅本机可访问；对外暴露请显式指定） |
 | `-w, --permit-write` | 允许浏览器向终端写输入（**默认 true**，谨慎） |
 | `--reconnect` | 启用客户端断线重连（`--reconnect-time` 控制间隔, 默认 10） |
 | `--max-session` | 最大并发会话数（默认 0 = 不限） |

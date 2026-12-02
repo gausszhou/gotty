@@ -163,7 +163,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
 # 选项
 
 ```
--a, --address string        IP address to listen (default: "0.0.0.0") [$GOTTY_ADDRESS]
+-a, --address string        IP address to listen (default: "127.0.0.1") [$GOTTY_ADDRESS]
 -p, --port string           Port number to listen (default: "9049") [$GOTTY_PORT]
 -w, --permit-write          Permit clients to write to the TTY (default: true — BE CAREFUL) [$GOTTY_PERMIT_WRITE]
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
@@ -287,8 +287,8 @@ sudo certbot --nginx -d tty.example.com     # 签发 + 自动续期 TLS
 
 - 只读暴露用 `--permit-write=false`(默认是 **true** —— 能打开页面的人
   就能往你的会话里键入)。
-- 除非 TLS 由 GoTTY 自己终结,否则绑 `127.0.0.1`;绝不把未加密且可写的
-  实例暴露在 `0.0.0.0` 上。
+- 默认绑 `127.0.0.1`（仅本机可访问）；除非 TLS 由 GoTTY 自己终结，不要改成
+  `0.0.0.0`，绝不要把未加密且可写的实例暴露出去。
 - `--ws-origin '^https://tty\.example\.com$'` 拒绝其他来源的跨站
   WebSocket 连接。
 - 给 `serve` 一个固定命令来限制会话可运行的命令(如
