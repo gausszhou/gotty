@@ -24,10 +24,15 @@ import (
 // process — but they keep a single request from becoming a memory amplifier.
 const (
 	maxSessionEnvVars = 256
-	maxSessionEnvSize = 64 << 10
-	maxEnvNameLen     = 128
-	maxEnvValueLen    = 16 << 10
-	maxTermLen        = 64
+	// maxSessionArgs/maxSessionArgsSize bound argv: it is copied into
+	// exec.Command and fails only at the kernel ARG_MAX, so an unbounded list is
+	// a per-request allocation the env caps do not cover.
+	maxSessionArgs     = 256
+	maxSessionArgsSize = 64 << 10
+	maxSessionEnvSize  = 64 << 10
+	maxEnvNameLen      = 128
+	maxEnvValueLen     = 16 << 10
+	maxTermLen         = 64
 	// maxSessionScrollback caps a session-level history override. Unlike env
 	// (a few KiB) scrollback is the real memory knob — every retained line
 	// costs cols×cell bytes — so an unbounded value is a one-request memory
@@ -75,6 +80,16 @@ func validateSessionParams(req *createSessionRequest) error {
 	}
 	if total > maxSessionEnvSize {
 		return fmt.Errorf("env too large (max %d bytes)", maxSessionEnvSize)
+	}
+	if len(req.Args) > maxSessionArgs {
+		return fmt.Errorf("too many args (max %d)", maxSessionArgs)
+	}
+	argsTotal := 0
+	for _, a := range req.Args {
+		argsTotal += len(a)
+	}
+	if argsTotal > maxSessionArgsSize {
+		return fmt.Errorf("args too large (max %d bytes)", maxSessionArgsSize)
 	}
 	if req.Term != "" {
 		if len(req.Term) > maxTermLen {
@@ -142,8 +157,8 @@ type sessionStatusResponse struct {
 // Without an id the server generates one (legacy clients).
 func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxCreateBodyBytes); err != nil && !errors.Is(err, io.EOF) {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -213,8 +228,8 @@ func (server *Server) handleSessionStatus(w http.ResponseWriter, r *http.Request
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -233,8 +248,8 @@ func (server *Server) handleUpdateTitle(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -272,8 +287,8 @@ func (server *Server) handleResizeSession(w http.ResponseWriter, r *http.Request
 		Width  int `json:"width"`
 		Height int `json:"height"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if err := terminal.ValidateSize(req.Width, req.Height); err != nil {
@@ -298,8 +313,8 @@ func (server *Server) handleSignalSession(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Signal string `json:"signal"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 

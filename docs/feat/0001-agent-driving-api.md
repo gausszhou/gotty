@@ -122,3 +122,22 @@ tee 一份进这个仿真器,读屏能力就齐了**——不需要为 agent 重
 - 不做监控流(`tu monitor` 的 30fps 差分)——浏览器页面已是监控器;如要
   SSH 低带宽场景可另立优化。
 - 不做键名 DSL——agent 直接发字节。
+
+## 6. 资源上限(服务端硬边界)
+
+API 无认证,任何能连上端口的调用方都能创建会话并驱动它。会话本身已是"能执行
+命令"的授权,但每个入口仍必须有上限,否则一次请求就能变成内存或 CPU 放大器。
+下列值是当前实现的硬边界(超限统一返回 400;请求体超限返回 413):
+
+| 边界 | 值 | 生效位置 |
+|---|---|---|
+| 终端尺寸 | 512 列 × 256 行 | create / resize / WS `ResizeTerminal` |
+| 会话参数 | env 256 条、64 KiB;args 256 条、64 KiB;TERM 64 B;scrollback ≤ 10000 | create |
+| 请求体 | create 256 KiB;keys/paste 4 MiB;其余 64 KiB | 所有 POST/PUT |
+| `wait` 正则 | 256 B;并发 wait ≤ 32(超出 429) | wait |
+| 鼠标 | clicks ≤ 3;scroll amount ≤ 256 | mouse |
+| 图形解码 | 单序列 16 MiB;kitty 分块累计 16 MiB;zlib 展开 32 MiB;单图 16M 像素 / 8 MiB data URI;保留 32 张、32 MiB、16M 像素 | 输出流 |
+| HTTP | ReadHeaderTimeout 10s、ReadTimeout 2m、IdleTimeout 2m、MaxHeaderBytes 64 KiB | serve |
+
+`WriteTimeout` 有意保持 0:`wait` 最长长轮询 5 分钟,WebSocket 升级后连接被
+hijack,服务端超时不再适用(存活由 ping/pong keepalive 判定)。

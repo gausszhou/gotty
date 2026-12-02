@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -238,8 +237,8 @@ func (server *Server) handleWaitSession(w http.ResponseWriter, r *http.Request) 
 		TimeoutMS int    `json:"timeout_ms"`
 		QuietMS   int    `json:"quiet_ms"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if req.Regex == "" && req.QuietMS <= 0 {
@@ -334,8 +333,8 @@ func (server *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req keysRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxKeysBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -481,8 +480,8 @@ func (server *Server) handleMouse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req mouseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if req.Action == "" {

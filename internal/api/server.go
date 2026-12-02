@@ -84,7 +84,17 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 
 	server.manager.Start(ctx)
 
-	srv := &http.Server{Handler: server.setupHandlers()}
+	srv := &http.Server{
+		Handler: server.setupHandlers(),
+		// Bound how long an unauthenticated peer can hold a connection by
+		// stalling headers or a body. WriteTimeout stays zero: /wait long-polls
+		// for up to five minutes and WebSocket connections are hijacked, where
+		// server deadlines no longer apply (liveness is the ping/pong keepalive).
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
 
 	if server.options.PermitWrite {
 		log.Printf("Permitting clients to write input to the PTY.")
