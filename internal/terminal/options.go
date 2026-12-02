@@ -76,10 +76,12 @@ func WithTerm(term string) Option {
 	}
 }
 
-// WithInitialSize sets the initial PTY size. Non-positive values are ignored.
+// WithInitialSize sets the initial PTY size. A size that fails ValidateSize is
+// ignored (the PTY keeps its default): the API validates before calling, so
+// this only keeps a future caller from injecting an unbounded mirror grid.
 func WithInitialSize(cols, rows int) Option {
 	return func(t *Terminal) {
-		if cols > 0 && rows > 0 {
+		if ValidateSize(cols, rows) == nil {
 			t.size = pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}
 		}
 	}

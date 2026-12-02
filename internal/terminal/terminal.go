@@ -303,10 +303,12 @@ func (t *Terminal) Size() (cols, rows int) {
 	return int(t.size.Cols), int(t.size.Rows)
 }
 
-// Resize sets the size of the PTY.
+// Resize sets the size of the PTY. Sizes outside the geometry limits are
+// rejected rather than narrowed to uint16, so the PTY and the mirror can never
+// disagree about the size a client asked for.
 func (t *Terminal) Resize(cols, rows int) error {
-	if cols <= 0 || rows <= 0 {
-		return fmt.Errorf("invalid terminal size: %dx%d", cols, rows)
+	if err := ValidateSize(cols, rows); err != nil {
+		return err
 	}
 	t.size = pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}
 	return t.proc.Resize(t.size.Cols, t.size.Rows)

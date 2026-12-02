@@ -284,7 +284,13 @@ func (s *Session) State() State {
 func (s *Session) Exited() bool { return s.term.Exited() }
 
 // Resize resizes the underlying PTY and syncs the mirror grid to match.
+// Geometry is validated here as well as at the transports: the REST route and
+// the routed ResizeTerminal frame are separate entrypoints, and the mirror
+// allocation must not depend on which one called.
 func (s *Session) Resize(cols, rows int) error {
+	if err := terminal.ValidateSize(cols, rows); err != nil {
+		return err
+	}
 	if err := s.term.Resize(cols, rows); err != nil {
 		return err
 	}
@@ -831,6 +837,11 @@ func (s *Session) masterToSlave(ctx context.Context, conn io.ReadWriter, opts At
 			// 会钳出 rows=1,写进 PTY 会让会话永久只剩一行、无法向下。
 			// 真实尺寸(表达布局)的 resize 不会被误伤。
 			if args.Columns < 2 || args.Rows < 2 {
+				return nil
+			}
+			// Out-of-range geometry is dropped like the 1-row probe above:
+			// honouring it would size the mirror grid from client input.
+			if err := terminal.ValidateSize(args.Columns, args.Rows); err != nil {
 				return nil
 			}
 			if err := s.term.Resize(args.Columns, args.Rows); err != nil {

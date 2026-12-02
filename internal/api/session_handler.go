@@ -94,6 +94,14 @@ func validateSessionParams(req *createSessionRequest) error {
 			return fmt.Errorf("scrollback too large (max %d)", maxSessionScrollback)
 		}
 	}
+	// Dimensions are a memory multiplier on the per-session mirror, so they use
+	// the same positive-and-bounded rule as the PTY layer. Sending one half of
+	// the pair is a client bug, not "use the default".
+	if req.Width != 0 || req.Height != 0 {
+		if err := terminal.ValidateSize(req.Width, req.Height); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -268,8 +276,8 @@ func (server *Server) handleResizeSession(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Width <= 0 || req.Height <= 0 {
-		writeError(w, http.StatusBadRequest, "width and height must be positive")
+	if err := terminal.ValidateSize(req.Width, req.Height); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

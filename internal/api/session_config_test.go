@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gausszhou/gotty/internal/session"
+	"github.com/gausszhou/gotty/internal/terminal"
 )
 
 // per-session 启动参数(0005 §2.4)的验收测试:env/cwd/term/scrollback 必须
@@ -305,6 +306,12 @@ func TestValidateSessionParams(t *testing.T) {
 		{"term with newline", createSessionRequest{Term: "xterm\n"}, "control characters"},
 		{"term with DEL", createSessionRequest{Term: "xterm\x7f"}, "control characters"},
 		{"term too long", createSessionRequest{Term: strings.Repeat("x", maxTermLen+1)}, "term too long"},
+
+		{"size at the limit", createSessionRequest{Width: terminal.MaxColumns, Height: terminal.MaxRows}, ""},
+		{"size too wide", createSessionRequest{Width: terminal.MaxColumns + 1, Height: 40}, "exceeds the maximum"},
+		{"size too tall", createSessionRequest{Width: 120, Height: terminal.MaxRows + 1}, "exceeds the maximum"},
+		{"size negative", createSessionRequest{Width: -1, Height: 40}, "must be positive"},
+		{"size half given", createSessionRequest{Width: 120}, "must be positive"},
 
 		{"scrollback negative", createSessionRequest{Scrollback: &neg}, "scrollback must be >= 0"},
 		{"scrollback at the limit", createSessionRequest{Scrollback: &scrollbackAtLimit}, ""},
