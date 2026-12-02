@@ -167,6 +167,13 @@ async function refreshStatus() {
         if (stale.length > 0) {
             for (const e of stale) removeFromManifest(e.id)
             entries.value = loadManifest()
+            // 会话已从服务端消失(进程退出 / 被销毁 / 空闲淘汰):页签会自行
+            // 从栏里消失,但常驻视图与 activeSession 不归 TabBar 管,必须在这里
+            // 一起摘掉 —— 否则内容区停在已退出的终端上,且没有任何页签被选中
+            // (典型场景:tab 里执行 exit,页签没了却没切到别的页签)。
+            let activeGone = false
+            for (const e of stale) activeGone = dropView(e.id) || activeGone
+            if (activeGone) activateMostRecent()
         }
     } catch {
         // 服务端不可用:保留旧存活列表,不清理
@@ -176,6 +183,10 @@ async function refreshStatus() {
 // 常驻视图:打开过的会话各保留一个 TerminalPane(v-show 显隐,连接不断)
 const openedViews = ref<SessionInfo[]>([])
 const openedIds = new Set<string>()
+// 最近使用顺序(MRU,最近的在前)。页签从栏里消失(进程退出/被销毁/空闲淘汰)
+// 或用户手动关闭时,用它挑"最近一个可用页签"接管内容区 —— 与浏览器、VSCode
+// 关页签的行为一致,而不是把内容区留在已关闭的终端上。
+const recentViewIds = ref<string[]>([])
 
 function openView(s: SessionInfo) {
     if (openedIds.has(s.id)) return
@@ -188,6 +199,41 @@ function removeView(id: string) {
     openedViews.value = openedViews.value.filter((v) => v.id !== id)
 }
 
+function markRecent(id: string) {
+    recentViewIds.value = [id, ...recentViewIds.value.filter((x) => x !== id)]
+}
+
+// dropView 摘掉常驻视图及其连接/延迟/MRU 记录;返回它是否为当前激活视图。
+// 会话在服务端消失时也必须调用:否则视图还在,内容区就停在死终端上。
+function dropView(id: string): boolean {
+    if (openedIds.has(id)) {
+        removeView(id)
+        if (id in connected.value) {
+            const next = { ...connected.value }
+            delete next[id]
+            connected.value = next
+        }
+        recentViewIds.value = recentViewIds.value.filter((x) => x !== id)
+    }
+    return activeSession.value?.id === id
+}
+
+// activateMostRecent 让最近使用的仍打开视图接管;没有候选就回到空态。
+function activateMostRecent() {
+    const candidate =
+        recentViewIds.value.find((id) => openedIds.has(id)) ??
+        openedViews.value[openedViews.value.length - 1]?.id
+    activeSession.value = candidate
+        ? openedViews.value.find((v) => v.id === candidate) ?? null
+        : null
+    resetLatency()
+    if (activeSession.value) {
+        // 接管者成为最近使用:连续关/退页签时,下一次仍按"刚看过谁"选。
+        markRecent(activeSession.value.id)
+        touchManifest(activeSession.value.id)
+    }
+}
+
 // 打开一个会话:懒创建常驻视图并激活(已打开的只切换)
 function openSession(detail: { session: SessionInfo; title: string }) {
     const s = detail.session
@@ -195,6 +241,7 @@ function openSession(detail: { session: SessionInfo; title: string }) {
     logger.info('app', 'open session=%s title=%s', s.id, detail.title)
     openView(s)
     activeSession.value = s
+    markRecent(s.id)
     resetLatency()
     touchManifest(s.id) // 更新 lastSeen:boot 按最近打开恢复
 }
@@ -209,16 +256,11 @@ function onLatency(viewId: string, ms: number | null) {
     latency.value = ms
 }
 
-// 关闭某视图(仅解除视图,会话在服务端与清单中保留)
+// 关闭某视图(仅解除视图,会话在服务端与清单中保留)。
+// 关掉的是当前页签时切到最近使用的另一个页签,而不是把内容区留空。
 function closeView(id: string) {
     logger.info('app', 'close view session=%s (session stays server-side)', id)
-    removeView(id)
-    delete connected.value[id]
-    connected.value = { ...connected.value }
-    if (activeSession.value?.id === id) {
-        activeSession.value = null
-        resetLatency()
-    }
+    if (dropView(id)) activateMostRecent()
 }
 
 // 页签销毁(服务端已删,记录保留,清单保留 → 落入历史可重跑)
