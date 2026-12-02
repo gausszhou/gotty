@@ -2,7 +2,10 @@ package capture
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/base64"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -213,4 +216,137 @@ func TestKittyPlaceholderSkipped(t *testing.T) {
 	if Text(e.Screen()) != "ab" {
 		t.Errorf("text = %q, want ab", Text(e.Screen()))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 图形管线预算:每一处分配都必须有上限(输出流由会话创建者控制)
+
+// kitty 分块续传不能无限累积:超预算就丢整条传输,m=0 永远不会来。
+func TestKittyChunkAccumulatorBounded(t *testing.T) {
+	e := NewEmulator(20, 10)
+	e.kittyPending = kittyPending{
+		keys: map[string]string{"a": "T", "m": "1"},
+		data: make([]byte, maxKittyPendingBytes),
+	}
+	write(t, e, kittyAPC("a=T,f=100,m=1", "AAAA"))
+
+	if len(e.kittyPending.data) != 0 || e.kittyPending.keys != nil {
+		t.Fatalf("pending kept %d bytes after exceeding the budget", len(e.kittyPending.data))
+	}
+	if n := len(e.Images()); n != 0 {
+		t.Fatalf("images = %d, want 0", n)
+	}
+}
+
+// zlib 展开必须有上限:压缩比 ~1000:1,不能按流声明的大小分配。
+func TestKittyZlibInflateBounded(t *testing.T) {
+	e := NewEmulator(20, 10)
+	// 声明 4 字节、实际展开 maxInflatedBytes+1 的 zlib 流。
+	payload := testPNGBytes(t, 2, 2, color.RGBA{A: 255})
+	_ = payload
+	big := bytes.Repeat([]byte{0}, maxInflatedBytes+1)
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write(big); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(compressed.Bytes())
+	write(t, e, kittyAPC("a=T,f=24,o=z,s=1,v=1,m=0", data))
+	if n := len(e.Images()); n != 0 {
+		t.Fatalf("images = %d, want 0 (inflated payload must be rejected)", n)
+	}
+}
+
+// 单张图尺寸超预算时按 DecodeConfig 拒绝,不做像素分配。
+func TestDecodeImageRejectsOversized(t *testing.T) {
+	huge := pngWithDimensions(t, 60000, 60000)
+	if _, err := decodeImage(huge); err == nil {
+		t.Fatal("decodeImage accepted a 60000x60000 PNG")
+	}
+}
+
+// pngWithDimensions returns a PNG whose IHDR claims w×h (CRC fixed up); the
+// pixel data is irrelevant because the config check fires first.
+func pngWithDimensions(t *testing.T, w, h uint32) []byte {
+	t.Helper()
+	base := testPNGBytes(t, 1, 1, color.RGBA{A: 255})
+	out := append([]byte(nil), base...)
+	binary.BigEndian.PutUint32(out[16:], w)
+	binary.BigEndian.PutUint32(out[20:], h)
+	crc := crc32.ChecksumIEEE(out[12:29]) // "IHDR" + 13 bytes of data
+	binary.BigEndian.PutUint32(out[29:], crc)
+	return out
+}
+
+// sixel 光栅属性在解码前被检查:超预算直接丢弃,且解码 panic(若有)不会
+// 穿透到输出泵(仓库里没有 recover,穿透即进程死亡)。
+func TestSixelRasterAttributesBounded(t *testing.T) {
+	e := NewEmulator(80, 24)
+	// 31 字节的 DCS:声明 1.6e9 × 1.6e9,4*1.6e9*1.6e9 已溢出 int。
+	write(t, e, "\x1bPq\"1;1;1600000000;1600000000\x1b\\")
+	if n := len(e.Images()); n != 0 {
+		t.Fatalf("images = %d, want 0", n)
+	}
+
+	// 无光栅属性时也必须在 recover 内解码:构造一个畸形的 sixel 载荷。
+	write(t, e, "\x1bPq#0;2;0;0;0!!\x1b\\")
+	if n := len(e.Images()); n != 0 {
+		t.Fatalf("images = %d, want 0 for malformed sixel", n)
+	}
+}
+
+func TestSixelRasterSize(t *testing.T) {
+	cases := []struct {
+		payload string
+		w, h    int
+		ok      bool
+	}{
+		{`"1;1;800;600#0`, 800, 600, true},
+		{`"1;1;0;0#0`, 0, 0, false},
+		{`#0`, 0, 0, false},
+		{`"1;1;800`, 0, 0, false},
+	}
+	for _, tc := range cases {
+		w, h, ok := sixelRasterSize([]byte(tc.payload))
+		if ok != tc.ok || w != tc.w || h != tc.h {
+			t.Errorf("sixelRasterSize(%q) = (%d,%d,%v), want (%d,%d,%v)",
+				tc.payload, w, h, ok, tc.w, tc.h, tc.ok)
+		}
+	}
+}
+
+// 保留列表按数量/字节/像素预算淘汰最旧条目,单条超预算则丢弃该条。
+func TestRetainedImagesBudget(t *testing.T) {
+	e := NewEmulator(200, 50)
+	for i := 0; i < maxRetainedImages+5; i++ {
+		e.retainImage(ImageAsset{Width: 2, Height: 2, DataURI: "data:image/png;base64,AAAA"})
+	}
+	if n := len(e.Images()); n != maxRetainedImages {
+		t.Fatalf("retained = %d, want %d", n, maxRetainedImages)
+	}
+
+	// 单条超过 maxImageAssetBytes:不进列表,也不清空已有条目。
+	e2 := NewEmulator(200, 50)
+	e2.retainImage(ImageAsset{Width: 2, Height: 2, DataURI: strings.Repeat("x", maxImageAssetBytes+1)})
+	if n := len(e2.Images()); n != 0 {
+		t.Fatalf("oversized asset retained: %d", n)
+	}
+
+	// 像素预算:e.images 的总像素不超过上限。
+	e3 := NewEmulator(200, 50)
+	px := 4096 // 4096 像素/条
+	for i := 0; i < 100; i++ {
+		e3.retainImage(ImageAsset{Width: 64, Height: 64, DataURI: "d"})
+	}
+	var total int
+	for _, a := range e3.Images() {
+		total += a.Width * a.Height
+	}
+	if total > maxRetainedImagePixels {
+		t.Fatalf("retained pixels = %d, want <= %d", total, maxRetainedImagePixels)
+	}
+	_ = px
 }

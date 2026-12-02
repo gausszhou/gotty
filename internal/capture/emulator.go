@@ -515,8 +515,11 @@ type Emulator struct {
 	mouseHeld          map[string]bool
 	mouseLast          string
 
-	// images holds every picture extracted from the output stream so far.
-	images []ImageAsset
+	// images holds the pictures extracted from the output stream, bounded by
+	// the retention budget in graphics.go (see retainImage).
+	images      []ImageAsset
+	imageBytes  int // sum of len(DataURI) over images
+	imagePixels int // sum of Width*Height over images
 
 	// kittyPending accumulates a kitty transmission across APC chunks.
 	kittyPending kittyPending
@@ -694,6 +697,7 @@ func (e *Emulator) trackMode(priv bool, params []int, set bool) {
 func (e *Emulator) onRIS() {
 	e.cursorVisible = true
 	e.images = nil
+	e.imageBytes, e.imagePixels = 0, 0
 	e.kittyPending = kittyPending{}
 	e.modes = make(map[int]bool)
 	e.mouseHeld = make(map[string]bool)
@@ -744,6 +748,7 @@ func (e *Emulator) Resize(cols, rows int) {
 	}
 	e.vt.Resize(cols, rows)
 	e.images = nil
+	e.imageBytes, e.imagePixels = 0, 0
 	e.kittyPending = kittyPending{}
 	// 尺寸突变使图形放置坐标失效:清暂存与未排空的应答。
 	e.scanner.reset()
