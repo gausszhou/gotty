@@ -94,6 +94,18 @@ func (server *Server) serveMultiplex(r *http.Request, conn *websocket.Conn) {
 		conn.CloseNow()
 	}()
 
+	// Server-side liveness: app-level pings only prove the client→server
+	// direction, so a half-open peer would leave this read loop blocked forever
+	// and its session stuck in StateRunning (idle expiry only reclaims
+	// StateIdle). Control-frame pings are answered by the browser's network
+	// stack even when the page's timers are throttled; see keepalive.go.
+	watchCtx, stopWatch := context.WithCancel(router.ctx)
+	defer stopWatch()
+	go watchConnection(watchCtx, conn, server.keepaliveOrDefault(), func(misses int) {
+		log.Printf("WebSocket %s: no pong after %d pings, closing half-open connection", r.RemoteAddr, misses)
+		_ = conn.CloseNow()
+	})
+
 	for {
 		frame, err := readBinaryMessage(router.ctx, conn)
 		if err != nil {

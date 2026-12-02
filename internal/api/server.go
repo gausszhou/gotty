@@ -33,6 +33,10 @@ type Server struct {
 
 	activeConns sync.Map // *websocket.Conn -> struct{}
 	wsWG        sync.WaitGroup
+
+	// keepalive overrides the WebSocket liveness thresholds (see keepalive.go).
+	// Zero value = defaultKeepalive; only tests shorten it.
+	keepalive keepaliveConfig
 }
 
 // New creates a Server. It validates the embedded index page and parses
