@@ -91,6 +91,15 @@ if [ -z "$TAG" ]; then
     exit 1
 fi
 
+# GOTTY_UPDATE_URL 指向的索引无法按 tag 定址:若调用方同时钉了版本,索引广告的
+# tag 必须与之一致,否则退出而不是装另一个版本(与 gotty self update 同一策略)。
+if [ -n "${GOTTY_UPDATE_URL:-}" ] && [ -n "$VERSION" ]; then
+    if [ "${TAG#v}" != "${VERSION#v}" ]; then
+        echo "mirror index advertises $TAG, but version $VERSION was requested; refusing to install a different release" >&2
+        exit 1
+    fi
+fi
+
 # --- 下载地址 ------------------------------------------------------------
 # GitHub:资产地址是确定性的 github.com/{repo}/releases/download/{tag}/{asset};
 # 自定义源:从 JSON 里按 name 配对 browser_download_url。

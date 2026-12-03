@@ -176,3 +176,50 @@ func TestRunDryRunAndCheck(t *testing.T) {
 		t.Errorf("up-to-date outcome = %v", res3.Outcome)
 	}
 }
+
+// 镜像索引不能靠 --version 钉:索引广告的 tag 与请求的 tag 不一致时必须
+// fail closed,不能静默装另一个版本。
+func TestRunRejectsVersionPinMismatch(t *testing.T) {
+	payload := []byte("new gotty binary v2.1.0")
+	srv, index := startFakeRelease(t, payload, false) // 索引 tag 恒为 v2.1.0
+	defer srv.Close()
+
+	binDir := t.TempDir()
+	exe := filepath.Join(binDir, "gotty")
+	if err := os.WriteFile(exe, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{GOOS: "linux", GOARCH: "amd64", Executable: func() (string, error) { return exe, nil }}
+
+	var out strings.Builder
+	_, err := Run(t.Context(), srv.Client(), Options{
+		Version: "v2.0.1", BaseURL: index, Current: "v2.0.0", Yes: true, Out: &out,
+	}, env)
+	if err == nil {
+		t.Fatalf("Run succeeded on a pin mismatch; output:\n%s", out.String())
+	}
+	if !strings.Contains(err.Error(), "requested v2.0.1") || !strings.Contains(err.Error(), "v2.1.0") {
+		t.Fatalf("error = %v, want both tags named", err)
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "old binary" {
+		t.Fatalf("binary replaced despite the mismatch: %q", got)
+	}
+}
+
+func TestSameTag(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"v2.1.0", "v2.1.0", true},
+		{"v2.1.0", "2.1.0", true},
+		{"2.1.0", "V2.1.0", true},
+		{"v2.1.0", "v2.1.1", false},
+		{"v2.1.0", "v2.1", false},
+	}
+	for _, tc := range cases {
+		if got := sameTag(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameTag(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

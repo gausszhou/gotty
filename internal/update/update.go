@@ -49,14 +49,15 @@ const (
 
 // Result carries what the command layer needs to report.
 type Result struct {
-	Outcome        Outcome
-	CurrentVersion string
-	TargetVersion  string
-	Changelog      string
-	AssetName      string
-	AssetSize      int64
-	DownloadURL    string
-	TargetPath     string
+	Outcome          Outcome
+	CurrentVersion   string
+	TargetVersion    string
+	RequestedVersion string // the --version pin, when one was given
+	Changelog        string
+	AssetName        string
+	AssetSize        int64
+	DownloadURL      string
+	TargetPath       string
 }
 
 // Run executes the self-update flow end to end.
@@ -87,6 +88,16 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 		return Result{}, err
 	}
 
+	// A --version pin must bind the release that is verified and installed. The
+	// mirror branch of ReleaseForTag cannot address a tag and returns whatever
+	// the index advertises, so without this check the pin only selects an
+	// endpoint and the index decides which tag is installed.
+	if opts.Version != "" && !sameTag(rel.TagName, opts.Version) {
+		return Result{}, fmt.Errorf(
+			"release index advertises %s, but --version requested %s; refusing to install a different release",
+			rel.TagName, opts.Version)
+	}
+
 	target := rel.TagName
 	if parseErr == nil {
 		cmp, err = CompareVersions(target, current)
@@ -99,7 +110,10 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 
 	if cmp <= 0 {
 		fmt.Fprintf(out, "gotty is already up to date (%s).\n", current)
-		return Result{Outcome: OutcomeUpToDate, CurrentVersion: current, TargetVersion: target}, nil
+		return Result{
+			Outcome: OutcomeUpToDate, CurrentVersion: current, TargetVersion: target,
+			RequestedVersion: opts.Version,
+		}, nil
 	}
 	if parseErr != nil {
 		fmt.Fprintf(out, "note: current version %q is not a semantic version (%v); treating it as outdated.\n",
@@ -116,6 +130,7 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 		fmt.Fprintf(out, "run `gotty self update` to upgrade.\n")
 		return Result{
 			Outcome: OutcomeCheckedOutdated, CurrentVersion: current, TargetVersion: target,
+			RequestedVersion: opts.Version,
 		}, ErrOutdated
 	}
 
@@ -134,7 +149,8 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 			asset.Name, asset.Size, asset.BrowserDownloadURL, exe)
 		return Result{
 			Outcome: OutcomeDryRun, CurrentVersion: current, TargetVersion: target,
-			Changelog: rel.Body, AssetName: asset.Name, AssetSize: asset.Size,
+			RequestedVersion: opts.Version,
+			Changelog:        rel.Body, AssetName: asset.Name, AssetSize: asset.Size,
 			DownloadURL: asset.BrowserDownloadURL, TargetPath: exe,
 		}, nil
 	}
@@ -146,7 +162,10 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 		}
 		if !ok {
 			fmt.Fprintln(out, "aborted; the current binary was left untouched.")
-			return Result{Outcome: OutcomeUpToDate, CurrentVersion: current, TargetVersion: target}, nil
+			return Result{
+				Outcome: OutcomeUpToDate, CurrentVersion: current, TargetVersion: target,
+				RequestedVersion: opts.Version,
+			}, nil
 		}
 	}
 
@@ -185,9 +204,18 @@ func Run(ctx context.Context, client *http.Client, opts Options, env Env) (Resul
 	fmt.Fprintf(out, "updated to %s at %s — %s.\n", target, exe, restartHint)
 	return Result{
 		Outcome: OutcomeUpdated, CurrentVersion: current, TargetVersion: target,
-		Changelog: rel.Body, AssetName: asset.Name, AssetSize: asset.Size,
+		RequestedVersion: opts.Version,
+		Changelog:        rel.Body, AssetName: asset.Name, AssetSize: asset.Size,
 		DownloadURL: asset.BrowserDownloadURL, TargetPath: exe,
 	}, nil
+}
+
+// sameTag reports whether two release tags name the same version. Tags carry an
+// optional "v" prefix; everything else must match exactly — a pin is a pin, not
+// a range.
+func sameTag(a, b string) bool {
+	return strings.EqualFold(strings.TrimPrefix(strings.TrimPrefix(a, "v"), "V"),
+		strings.TrimPrefix(strings.TrimPrefix(b, "v"), "V"))
 }
 
 // confirm asks a y/N question on out and reads the answer from stdin.
