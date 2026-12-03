@@ -4,23 +4,28 @@ on:
   push:
     tags: ["v*"]
 
+# 默认拒绝:凭据只在真正需要的 job 里显式授予。
+permissions: {}
+
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-    # 创建 Release 与生成发布说明需要 contents: write;仓库默认 token 是
-    # 只读,不显式授权会报 "Resource not accessible by integration"。
+    # 构建会执行第三方代码(pnpm 依赖的 lifecycle 脚本、Go 构建插件):只给读权限,
+    # 且不把凭据留在工作区。
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.26"
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Configure pnpm store
         # 显式固定 store-dir,并创建 pnpm store path 解析出的精确目录
@@ -31,7 +36,7 @@ jobs:
           mkdir -p "$(pnpm store path)"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: pnpm
@@ -52,8 +57,34 @@ jobs:
         run: |
           cd build && sha256sum -c --ignore-missing sha256sums.txt
 
+      - name: Upload release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gotty-release
+          path: build/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # 发布凭据只存在于这个 job:它不跑 make/pnpm 等第三方构建代码,只下载构建产物
+    # 并创建 Release。构建 job 即使被依赖链投毒也拿不到写权限。
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gotty-release
+          path: build
+
+      - name: Re-verify downloaded assets
+        # 产物跨 job 传递后重新验一遍,确认发布的就是 build job 校验过的那份。
+        run: |
+          cd build && sha256sum -c --ignore-missing sha256sums.txt
+
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           # git log 自动生成发布说明
           generate_release_notes: true
