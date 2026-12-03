@@ -30,6 +30,33 @@ const (
 	kittyPlaceholder = rune(0x10EEEE)
 )
 
+// Bounds on the inline-graphics pipeline. A session's output stream is
+// attacker-controlled (any client that can create a session runs its own
+// command; --permit-write defaults to true), so every step that allocates from
+// that stream needs a ceiling: the chunk reassembly buffer, the zlib expansion,
+// one decoded image, and the per-session retention list that every screen read
+// re-serialises.
+const (
+	// maxKittyPendingBytes caps the cross-chunk kitty reassembly. gfxBufLimit
+	// bounds a single ESC-framed sequence; a chunked transmission is many
+	// sequences, and an attacker can simply never send the terminating m=0.
+	maxKittyPendingBytes = gfxBufLimit
+	// maxInflatedBytes caps one zlib expansion (deflate reaches ~1000:1).
+	maxInflatedBytes = 32 << 20
+	// maxImagePixels caps one decoded image. 16M pixels ≈ 64 MB RGBA and still
+	// covers 4K (8.3M) and a 5K screenshot (14.7M).
+	maxImagePixels = 16 << 20
+	// maxImageAssetBytes caps one retained data URI (base64 of the original
+	// transfer), which GET /screen?format=json serialises in full.
+	maxImageAssetBytes = 8 << 20
+	// maxRetainedImages / maxRetainedImageBytes cap e.images: decoded pixels
+	// plus data URI are kept for the session's life and re-serialised (json) or
+	// re-rasterised (png) on every read, so the oldest entries are evicted.
+	maxRetainedImages      = 32
+	maxRetainedImageBytes  = 32 << 20
+	maxRetainedImagePixels = 16 << 20
+)
+
 // ImageAsset is one image extracted from the output stream: decoded pixels
 // plus its placement on the screen grid.
 type ImageAsset struct {
@@ -76,6 +103,11 @@ func (e *Emulator) handleAPC(payload []byte) {
 
 	if keys["m"] == "1" {
 		// 分片续传:首块参数被记住,数据累积,直到 m=0 才渲染。
+		if len(e.kittyPending.data)+len(data) > maxKittyPendingBytes {
+			// 超预算就丢整条传输:m=0 由发送方决定,不设上限等于把堆交给它。
+			e.kittyPending = kittyPending{}
+			return
+		}
 		if len(e.kittyPending.data) == 0 && e.kittyPending.keys == nil {
 			e.kittyPending.keys = keys
 		}
@@ -113,8 +145,11 @@ func (e *Emulator) finishKitty(keys map[string]string, payload []byte) {
 			return
 		}
 		defer zr.Close()
-		raw, err = io.ReadAll(zr)
-		if err != nil {
+		// Bound the expansion: the compressed transfer is capped, the ratio is
+		// not, so an unlisted io.ReadAll would allocate whatever the stream
+		// claims.
+		raw, err = io.ReadAll(io.LimitReader(zr, maxInflatedBytes+1))
+		if err != nil || len(raw) > maxInflatedBytes {
 			return
 		}
 	}
@@ -158,7 +193,7 @@ func (e *Emulator) handleOSC(osc []byte) {
 		return // only inline=1 images render on-screen
 	}
 	data, err := base64.StdEncoding.DecodeString(string(b64))
-	if err != nil {
+	if err != nil || len(data) > maxImageAssetBytes {
 		return
 	}
 	img, err := decodeImage(data)
@@ -185,7 +220,7 @@ func (e *Emulator) handleOSC(osc []byte) {
 		DataURI:  dataURI(mime, data),
 		img:      img,
 	}
-	e.images = append(e.images, a)
+	e.retainImage(a)
 }
 
 // handleDCS inspects a completed DCS payload (ESC P … ESC \). Sixel data
@@ -196,23 +231,29 @@ func (e *Emulator) handleDCS(dcs []byte) {
 	if qi < 0 {
 		return
 	}
-	var img image.Image
 	// go-sixel 的 Decoder 需要完整 DCS 序列(ESC P … q … ST);emulator 收集
 	// 的内容不含定界的 ESC \,这里重建为 ESC P q + 数据 + ST。
 	feed := make([]byte, 0, len(dcs)-qi+5)
 	feed = append(feed, 0x1b, 'P', 'q')
 	feed = append(feed, dcs[qi+1:]...)
 	feed = append(feed, 0x1b, '\\')
-	dec := sixel.NewDecoder(bytes.NewReader(feed))
-	if err := dec.Decode(&img); err != nil {
-		return
+	// go-sixel 直接从光栅属性("Pan;Pad;Ph;Pv)里的尺寸分配 image.NRGBA,
+	// 越界尺寸会让它 panic 或申请巨量内存;先按同一组参数拒绝超预算的尺寸。
+	if w, h, ok := sixelRasterSize(dcs[qi+1:]); ok {
+		if err := checkImagePixels(w, h); err != nil {
+			return
+		}
 	}
-	if img == nil {
+	img, err := sixelDecode(feed)
+	if err != nil || img == nil {
 		return
 	}
 	b, err := encodePNG(img)
 	if err != nil {
 		return
+	}
+	if len(b) > maxImageAssetBytes {
+		return // one asset over the retention budget: drop it, not the list
 	}
 	x, y := e.cursorXY()
 	a := ImageAsset{
@@ -227,12 +268,93 @@ func (e *Emulator) handleDCS(dcs []byte) {
 		DataURI:  dataURI("image/png", b),
 		img:      img,
 	}
+	e.retainImage(a)
+}
+
+// sixelRasterSize extracts the declared pixel size from a sixel payload's
+// raster attributes ("Pan;Pad;Ph;Pv), when present. ok is false when the
+// payload declares no raster attributes (go-sixel then infers the size from
+// the data itself, and the decoder's own bounds apply).
+func sixelRasterSize(payload []byte) (w, h int, ok bool) {
+	qi := bytes.IndexByte(payload, '"')
+	if qi < 0 {
+		return 0, 0, false
+	}
+	fields := bytes.SplitN(payload[qi+1:], []byte(";"), 5)
+	if len(fields) < 4 {
+		return 0, 0, false
+	}
+	// Fields are Pan;Pad;Ph;Pv; the last one runs into the first colour
+	// introducer ('#') or data, so only its leading digits are the size.
+	ph := leadingInt(fields[2])
+	pv := leadingInt(fields[3])
+	if ph <= 0 || pv <= 0 {
+		return 0, 0, false
+	}
+	return ph, pv, true
+}
+
+// leadingInt parses the decimal prefix of b, stopping at the first non-digit.
+func leadingInt(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		if n > 1<<30 {
+			return 0
+		}
+	}
+	return n
+}
+
+// sixelDecode runs go-sixel under a recover: the decoder panics on overflowing
+// raster attributes (image.NewNRGBA panics on a negative/overflowing
+// rectangle), and this code runs in the session output pump, which has no
+// recover of its own - a panic there terminates the process and every session.
+func sixelDecode(feed []byte) (img image.Image, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			img, err = nil, fmt.Errorf("sixel decoder panic: %v", r)
+		}
+	}()
+	dec := sixel.NewDecoder(bytes.NewReader(feed))
+	err = dec.Decode(&img)
+	return img, err
+}
+
+// retainImage appends an asset under the per-session retention budget,
+// evicting the oldest entries first. Decoded pixels and the base64 data URI
+// stay alive for the session's life and are re-serialised (json) or
+// re-rasterised (png) on every screen read, so the list must be bounded in
+// count, encoded bytes and pixels; a single asset over budget is dropped
+// instead of wiping the list.
+func (e *Emulator) retainImage(a ImageAsset) {
+	pixels := int64(max(a.Width, 0)) * int64(max(a.Height, 0))
+	if len(a.DataURI) > maxImageAssetBytes || pixels > maxImagePixels {
+		return
+	}
+	for len(e.images) > 0 && (len(e.images) >= maxRetainedImages ||
+		e.imageBytes+len(a.DataURI) > maxRetainedImageBytes ||
+		int64(e.imagePixels)+pixels > maxRetainedImagePixels) {
+		e.imageBytes -= len(e.images[0].DataURI)
+		e.imagePixels -= e.images[0].Width * e.images[0].Height
+		copy(e.images, e.images[1:])
+		e.images[len(e.images)-1] = ImageAsset{}
+		e.images = e.images[:len(e.images)-1]
+	}
 	e.images = append(e.images, a)
+	e.imageBytes += len(a.DataURI)
+	e.imagePixels += a.Width * a.Height
 }
 
 // addImage finishes a kitty transmission: placement at the cursor, optional
 // c/r cell-rectangle, cursor movement per the protocol spec.
 func (e *Emulator) addImage(proto ImageProtocol, img image.Image, mime string, raw []byte, keys map[string]string) {
+	if len(raw) > maxImageAssetBytes {
+		return // the data URI would dominate the retention budget
+	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	x, y := e.cursorXY()
 	// c/r specify the display rectangle in cells; otherwise scale by pixels.
@@ -263,7 +385,7 @@ func (e *Emulator) addImage(proto ImageProtocol, img image.Image, mime string, r
 		DataURI:  dataURI(mime, raw),
 		img:      img,
 	}
-	e.images = append(e.images, a)
+	e.retainImage(a)
 
 	// Per the spec the cursor moves right by the placement width and down by
 	// its height (wrapping at the right edge).
@@ -318,8 +440,11 @@ func rawToImage(data []byte, w, h int, alpha bool) (image.Image, string) {
 	if alpha {
 		bpp = 4
 	}
-	need := w * h * bpp
-	if w <= 0 || h <= 0 || len(data) < need {
+	if err := checkImagePixels(w, h); err != nil {
+		return nil, ""
+	}
+	need := w * h * bpp // safe: w*h is bounded by maxImagePixels above
+	if len(data) < need {
 		return nil, ""
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
@@ -340,8 +465,35 @@ func rawToImage(data []byte, w, h int, alpha bool) (image.Image, string) {
 	return img, "image/png"
 }
 
-func decodeImage(data []byte) (image.Image, error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
+// checkImagePixels rejects a decoded image whose dimensions exceed the budget.
+func checkImagePixels(w, h int) error {
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("image has non-positive dimensions %dx%d", w, h)
+	}
+	if int64(w)*int64(h) > maxImagePixels {
+		return fmt.Errorf("image %dx%d exceeds the %d pixel budget", w, h, maxImagePixels)
+	}
+	return nil
+}
+
+// decodeImage decodes a bounded image: the config header is checked before the
+// pixel buffer is allocated, and the decoder runs under a recover because the
+// stdlib image constructors panic on overflowing rectangles (a panic here would
+// kill the whole server: the output pump has no recover).
+func decodeImage(data []byte) (img image.Image, err error) {
+	cfg, _, cerr := image.DecodeConfig(bytes.NewReader(data))
+	if cerr != nil {
+		return nil, cerr
+	}
+	if err := checkImagePixels(cfg.Width, cfg.Height); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			img, err = nil, fmt.Errorf("image decoder panic: %v", r)
+		}
+	}()
+	img, _, err = image.Decode(bytes.NewReader(data))
 	return img, err
 }
 

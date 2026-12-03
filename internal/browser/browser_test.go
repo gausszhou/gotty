@@ -31,14 +31,14 @@ import (
 
 // newBrowserTestServer boots an ephemeral gotty server for the browser
 // engine and registers its shutdown.
-func newBrowserTestServer(t *testing.T) string {
+func newBrowserTestServer(t *testing.T) (base, createToken string) {
 	t.Helper()
-	base, shutdown, err := NewEmbeddedServer(nil)
+	base, createToken, shutdown, err := NewEmbeddedServer(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(shutdown)
-	return base
+	return base, createToken
 }
 
 // testPNGBytes builds a solid-color PNG (mirrors the helper in capture).
@@ -97,10 +97,11 @@ func TestBrowserEngineText(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
+	base, createToken := newBrowserTestServer(t)
 
 	cmd, args := shellCmd(shellStep{write: "browser engine works"})
 	res, err := RunBrowser(base, BrowserOptions{
+		CreateToken: createToken,
 		Command:     cmd,
 		Args:        args,
 		Cols:        60,
@@ -144,7 +145,7 @@ func TestBrowserEngineIIPImage(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
+	base, createToken := newBrowserTestServer(t)
 
 	raw := testPNGBytes(t, 18, 18, color.RGBA{R: 255, G: 0, B: 0, A: 255})
 	name := base64.StdEncoding.EncodeToString([]byte("px.png"))
@@ -153,6 +154,7 @@ func TestBrowserEngineIIPImage(t *testing.T) {
 
 	cmd, args := shellCmd(shellStep{write: seq})
 	res, err := RunBrowser(base, BrowserOptions{
+		CreateToken: createToken,
 		Command:     cmd,
 		Args:        args,
 		Cols:        40,
@@ -180,10 +182,11 @@ func TestBrowserEngineMarker(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
+	base, createToken := newBrowserTestServer(t)
 
 	cmd, args := shellCmd(shellStep{write: "quick marker"}, shellStep{sleep: 2 * time.Second})
 	res, err := RunBrowser(base, BrowserOptions{
+		CreateToken: createToken,
 		Command:     cmd,
 		Args:        args,
 		Cols:        40,
@@ -206,7 +209,7 @@ func TestBrowserEngineWaitMs(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
+	base, createToken := newBrowserTestServer(t)
 
 	// 命令必须存活到页面附着之后:慢速 CI 上 Chrome 冷启动可达数秒,
 	// 若命令先退出,exit 判定会先于 quiet 触发,测试就变成环境敏感的。
@@ -219,6 +222,7 @@ func TestBrowserEngineWaitMs(t *testing.T) {
 		shellStep{sleep: 10 * time.Second},
 	)
 	res, err := RunBrowser(base, BrowserOptions{
+		CreateToken: createToken,
 		Command:     cmd,
 		Args:        args,
 		Cols:        40,
@@ -248,9 +252,10 @@ func TestBrowserEngineGIF(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
+	base, createToken := newBrowserTestServer(t)
 
 	res, err := RunBrowser(base, BrowserOptions{
+		CreateToken: createToken,
 		Command:     "/bin/sh",
 		Args:        []string{"-c", "for i in 1 2 3 4 5; do printf '\\r%d' $i; sleep 0.15; done"},
 		Cols:        60,
@@ -309,8 +314,8 @@ func TestBrowserEngineAttachedCapture(t *testing.T) {
 	if chrome == "" {
 		t.Skip("no Chrome/Chromium binary found; browser engine not exercised")
 	}
-	base := newBrowserTestServer(t)
-	sid := attachedTestSession(t, base)
+	base, createToken := newBrowserTestServer(t)
+	sid := attachedTestSession(t, base, createToken)
 
 	// 用真实浏览器打开 capture 页:它会附着到会话(与真人浏览器同一路径)。
 	// headless Chrome 默认没有 GPU:用 SwiftShader 软件渲染才有 WebGL,
@@ -399,10 +404,16 @@ func TestBrowserEngineAttachedCapture(t *testing.T) {
 }
 
 // attachedTestSession creates a long-running session and returns its id.
-func attachedTestSession(t *testing.T, base string) string {
+func attachedTestSession(t *testing.T, base, createToken string) string {
 	t.Helper()
 	body := `{"command":"sh","args":["-c","printf 'ATTACHED-OK\n'; sleep 60"],"width":80,"height":24}`
-	resp, err := http.Post(base+"/api/sessions", "application/json", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, base+"/api/sessions", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Gotty-Create-Token", createToken)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}

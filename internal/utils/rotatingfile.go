@@ -35,10 +35,16 @@ type RotatingWriter struct {
 // NewRotatingWriter 以追加模式打开 path(不存在则创建)。父目录由调用方保证
 // (setupLogFile 已经 MkdirAll,那样报错信息更具体)。
 func NewRotatingWriter(path string, maxSize int64, maxBackups int) (*RotatingWriter, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	// 0600:访问日志逐条记录 /api/sessions/<id>/… ,会话 id 就是全部权限,
+	// 同机其他 uid 读到日志即可接管会话。
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	// OpenFile does not change the mode of an existing file, so a log created by
+	// an older build would stay world-readable. Best-effort fchmod (no path race);
+	// a filesystem that refuses chmod must not stop the server.
+	_ = file.Chmod(0o600)
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
@@ -117,7 +123,7 @@ func (w *RotatingWriter) rotate() error {
 		return err
 	}
 
-	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

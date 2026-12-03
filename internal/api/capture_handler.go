@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -48,8 +47,8 @@ func (server *Server) handleCaptureSession(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req captureRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil && !errors.Is(err, io.EOF) {
+		writeDecodeError(w, err)
 		return
 	}
 

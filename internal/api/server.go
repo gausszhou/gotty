@@ -37,6 +37,9 @@ type Server struct {
 	// keepalive overrides the WebSocket liveness thresholds (see keepalive.go).
 	// Zero value = defaultKeepalive; only tests shorten it.
 	keepalive keepaliveConfig
+
+	// waitSem bounds concurrent /wait long-polls (see maxConcurrentWaits).
+	waitSem chan struct{}
 }
 
 // New creates a Server. It validates the embedded index page and parses
@@ -66,6 +69,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		titleTemplate:   titleTemplate,
 		titleStore:      NewTitleStore(options.TitleFile),
 		wsOriginMatcher: originMatcher,
+		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
 }
 
@@ -80,7 +84,17 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 
 	server.manager.Start(ctx)
 
-	srv := &http.Server{Handler: server.setupHandlers()}
+	srv := &http.Server{
+		Handler: server.setupHandlers(),
+		// Bound how long an unauthenticated peer can hold a connection by
+		// stalling headers or a body. WriteTimeout stays zero: /wait long-polls
+		// for up to five minutes and WebSocket connections are hijacked, where
+		// server deadlines no longer apply (liveness is the ping/pong keepalive).
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
 
 	if server.options.PermitWrite {
 		log.Printf("Permitting clients to write input to the PTY.")
@@ -215,7 +229,8 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.Handle("GET /main.js", http.StripPrefix("/", staticFileHandler))
 	apiMux.Handle("GET /favicon.png", http.StripPrefix("/", staticFileHandler))
 
-	var siteHandler http.Handler = apiMux
+	// 写路由先过来源守卫:header 与 gzip 包在外层,403/415 也带上安全头与压缩。
+	var siteHandler http.Handler = server.guardWrite(apiMux)
 	siteHandler = gziphandler.GzipHandler(server.wrapHeaders(siteHandler))
 	siteHandler = server.wrapLogger(siteHandler)
 

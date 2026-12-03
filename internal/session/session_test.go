@@ -348,6 +348,7 @@ type fakeMirror struct {
 	mu      sync.Mutex
 	buf     strings.Builder
 	answers []byte
+	snaps   int
 }
 
 func (m *fakeMirror) Write(p []byte) (int, error) {
@@ -370,7 +371,14 @@ func (m *fakeMirror) DrainAnswers() []byte {
 func (m *fakeMirror) Snapshot() ScreenSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.snaps++
 	return ScreenSnapshot{Text: m.buf.String(), Raw: "fake"}
+}
+
+func (m *fakeMirror) snapshotCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snaps
 }
 
 // eventually polls cond until it holds or 2s elapse.
@@ -442,6 +450,25 @@ func TestSessionWaitRegex(t *testing.T) {
 	}
 	if !strings.Contains(snap.Text, "world") {
 		t.Errorf("wait screen = %q, want to contain world", snap.Text)
+	}
+}
+
+// 空闲屏幕:Wait 只在首个 tick 快照一次,之后靠 mirrorVer 短路。
+// 修复前每个 20ms tick 都会重建两份网格 + 渲染整屏文本(空闲时纯烧 CPU,
+// 并持有 mirrorMu 与输出泵抢锁)。
+func TestSessionWaitIdleSkipsSnapshots(t *testing.T) {
+	mirror := &fakeMirror{}
+	sess, _ := newMirrorSession(t, mirror)
+
+	_, result, err := sess.Wait(context.Background(), regexp.MustCompile("never-appears"), 200*time.Millisecond, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.TimedOut {
+		t.Fatalf("wait result = %+v, want timed out", result)
+	}
+	if got := mirror.snapshotCount(); got != 1 {
+		t.Fatalf("Snapshot calls while idle = %d, want 1 (mirrorVer short-circuit)", got)
 	}
 }
 

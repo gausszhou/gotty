@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,10 +25,15 @@ import (
 // process — but they keep a single request from becoming a memory amplifier.
 const (
 	maxSessionEnvVars = 256
-	maxSessionEnvSize = 64 << 10
-	maxEnvNameLen     = 128
-	maxEnvValueLen    = 16 << 10
-	maxTermLen        = 64
+	// maxSessionArgs/maxSessionArgsSize bound argv: it is copied into
+	// exec.Command and fails only at the kernel ARG_MAX, so an unbounded list is
+	// a per-request allocation the env caps do not cover.
+	maxSessionArgs     = 256
+	maxSessionArgsSize = 64 << 10
+	maxSessionEnvSize  = 64 << 10
+	maxEnvNameLen      = 128
+	maxEnvValueLen     = 16 << 10
+	maxTermLen         = 64
 	// maxSessionScrollback caps a session-level history override. Unlike env
 	// (a few KiB) scrollback is the real memory knob — every retained line
 	// costs cols×cell bytes — so an unbounded value is a one-request memory
@@ -76,6 +82,16 @@ func validateSessionParams(req *createSessionRequest) error {
 	if total > maxSessionEnvSize {
 		return fmt.Errorf("env too large (max %d bytes)", maxSessionEnvSize)
 	}
+	if len(req.Args) > maxSessionArgs {
+		return fmt.Errorf("too many args (max %d)", maxSessionArgs)
+	}
+	argsTotal := 0
+	for _, a := range req.Args {
+		argsTotal += len(a)
+	}
+	if argsTotal > maxSessionArgsSize {
+		return fmt.Errorf("args too large (max %d bytes)", maxSessionArgsSize)
+	}
 	if req.Term != "" {
 		if len(req.Term) > maxTermLen {
 			return fmt.Errorf("term too long (max %d bytes)", maxTermLen)
@@ -92,6 +108,14 @@ func validateSessionParams(req *createSessionRequest) error {
 		}
 		if *req.Scrollback > maxSessionScrollback {
 			return fmt.Errorf("scrollback too large (max %d)", maxSessionScrollback)
+		}
+	}
+	// Dimensions are a memory multiplier on the per-session mirror, so they use
+	// the same positive-and-bounded rule as the PTY layer. Sending one half of
+	// the pair is a client bug, not "use the default".
+	if req.Width != 0 || req.Height != 0 {
+		if err := terminal.ValidateSize(req.Width, req.Height); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -132,10 +156,24 @@ type sessionStatusResponse struct {
 // (alive → existing session) or resurrect the recorded session
 // (record → rebuild with the recorded command, run_count+1).
 // Without an id the server generates one (legacy clients).
+// createTokenHeader carries the token an in-process helper (browser capture
+// engine) presents when it creates sessions via the embedded loopback listener.
+const createTokenHeader = "X-Gotty-Create-Token"
+
 func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	// Session creation is the exec primitive: every created session runs a
+	// caller-chosen command as this process's uid. On the embedded helper the
+	// listener is loopback-only but other local principals can reach it, so a
+	// create token separates the helper from the rest of the host.
+	if token := server.options.SessionCreateToken; token != "" {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(createTokenHeader)), []byte(token)) != 1 {
+			writeError(w, http.StatusForbidden, "session creation requires the embedded helper token")
+			return
+		}
+	}
 	var req createSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxCreateBodyBytes); err != nil && !errors.Is(err, io.EOF) {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -205,8 +243,8 @@ func (server *Server) handleSessionStatus(w http.ResponseWriter, r *http.Request
 	var req struct {
 		IDs []string `json:"ids"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -225,8 +263,8 @@ func (server *Server) handleUpdateTitle(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Title string `json:"title"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -264,12 +302,12 @@ func (server *Server) handleResizeSession(w http.ResponseWriter, r *http.Request
 		Width  int `json:"width"`
 		Height int `json:"height"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
-	if req.Width <= 0 || req.Height <= 0 {
-		writeError(w, http.StatusBadRequest, "width and height must be positive")
+	if err := terminal.ValidateSize(req.Width, req.Height); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -290,8 +328,8 @@ func (server *Server) handleSignalSession(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Signal string `json:"signal"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 

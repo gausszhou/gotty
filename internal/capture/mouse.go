@@ -47,6 +47,8 @@ var (
 	ErrMouseButton = errors.New("unknown mouse button")
 	// ErrMouseAction means the action name is unknown.
 	ErrMouseAction = errors.New("unknown mouse action")
+	// ErrMouseCount means clicks/amount exceeds a synthesized-request bound.
+	ErrMouseCount = errors.New("mouse click or scroll count out of range")
 )
 
 // MouseAction is the requested mouse action (tu mouse 语义).
@@ -206,6 +208,16 @@ func isWheel(b uv.MouseButton) bool {
 		b == uv.MouseWheelLeft || b == uv.MouseWheelRight
 }
 
+// MaxClicks and MaxScrollAmount bound one synthesized mouse request. Both are
+// written as repeated escape sequences, so an unbounded value is a one-request
+// append loop that runs under the session's mirror lock. A real UI needs at
+// most a triple click, and a scroll batch beyond a screenful is better sent as
+// repeated requests.
+const (
+	MaxClicks       = 3
+	MaxScrollAmount = 256
+)
+
 // EncodeMouse turns one mouse request into the bytes to write into the PTY.
 //
 // The wire form reuses x/ansi's encoders (ansi.EncodeMouseButton + MouseX10 /
@@ -223,6 +235,12 @@ func (e *Emulator) EncodeMouse(ev MouseEvent) ([]byte, error) {
 
 	if err := e.checkBounds(ev); err != nil {
 		return nil, err
+	}
+	if ev.Clicks < 0 || ev.Clicks > MaxClicks {
+		return nil, fmt.Errorf("%w: clicks=%d (max %d)", ErrMouseCount, ev.Clicks, MaxClicks)
+	}
+	if ev.Amount < 0 || ev.Amount > MaxScrollAmount {
+		return nil, fmt.Errorf("%w: amount=%d (max %d)", ErrMouseCount, ev.Amount, MaxScrollAmount)
 	}
 
 	btn, ok := mouseButtonFor(ev.Button)

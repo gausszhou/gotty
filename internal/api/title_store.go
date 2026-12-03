@@ -69,7 +69,8 @@ func (s *TitleStore) Set(title string) error {
 		return fmt.Errorf("failed to create title file directory `%s`: %w", dir, err)
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	// 0600:标题属于部署者的内容,不需要对同机其他用户可读。
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write title file: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {

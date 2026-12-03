@@ -259,10 +259,22 @@ func (s *Session) ID() string { return s.id }
 func (s *Session) CreatedAt() time.Time { return s.createdAt }
 
 // Title returns the display name (empty = automatic numbering).
-func (s *Session) Title() string { return s.title }
+//
+// title is read by REST status/title requests while the manager thread writes
+// it on rename, so it lives under s.mu like the neighbouring accessors (the
+// manager lock orders only map access).
+func (s *Session) Title() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title
+}
 
 // SetTitle updates the display name.
-func (s *Session) SetTitle(title string) { s.title = title }
+func (s *Session) SetTitle(title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.title = title
+}
 
 // Command returns the command running in the session.
 func (s *Session) Command() string { return s.term.Command() }
@@ -284,7 +296,13 @@ func (s *Session) State() State {
 func (s *Session) Exited() bool { return s.term.Exited() }
 
 // Resize resizes the underlying PTY and syncs the mirror grid to match.
+// Geometry is validated here as well as at the transports: the REST route and
+// the routed ResizeTerminal frame are separate entrypoints, and the mirror
+// allocation must not depend on which one called.
 func (s *Session) Resize(cols, rows int) error {
+	if err := terminal.ValidateSize(cols, rows); err != nil {
+		return err
+	}
 	if err := s.term.Resize(cols, rows); err != nil {
 		return err
 	}
@@ -350,14 +368,29 @@ func (s *Session) Wait(ctx context.Context, regex *regexp.Regexp, timeout, quiet
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
+	// Snapshot only when the mirror actually changed. Re-copying the grid and
+	// re-rendering the text on every 20 ms tick while the screen is idle kept a
+	// single waiter burning CPU and blocking the output pump on mirrorMu for the
+	// whole wait. mirrorVer is bumped by every output chunk and by a real
+	// resize, so an unchanged version means the rendered text is unchanged too;
+	// quiet detection only needs the last-write timestamp, which is cheap.
+	var snap ScreenSnapshot
+	var lastVer uint64
+	haveSnap := false
+
 	for {
 		s.mirrorMu.Lock()
 		if s.mirror == nil {
 			s.mirrorMu.Unlock()
 			return nil, WaitResult{}, ErrMirrorDisabled
 		}
-		snap := s.mirror.Snapshot()
+		ver := s.mirrorVer
 		lastWrite := s.mirrorLast
+		if !haveSnap || ver != lastVer {
+			snap = s.mirror.Snapshot()
+			lastVer = ver
+			haveSnap = true
+		}
 		s.mirrorMu.Unlock()
 
 		if regex != nil && regex.MatchString(snap.Text) {
@@ -407,7 +440,7 @@ func (s *Session) StateDescription() StateDescription {
 		Args:      s.Args(),
 		PID:       s.PID(),
 		Exited:    s.Exited(),
-		Title:     s.title,
+		Title:     s.Title(),
 		CreatedAt: s.createdAt.Format(time.RFC3339),
 	}
 	// exit code / size are discovered through optional interfaces so test
@@ -831,6 +864,11 @@ func (s *Session) masterToSlave(ctx context.Context, conn io.ReadWriter, opts At
 			// 会钳出 rows=1,写进 PTY 会让会话永久只剩一行、无法向下。
 			// 真实尺寸(表达布局)的 resize 不会被误伤。
 			if args.Columns < 2 || args.Rows < 2 {
+				return nil
+			}
+			// Out-of-range geometry is dropped like the 1-row probe above:
+			// honouring it would size the mirror grid from client input.
+			if err := terminal.ValidateSize(args.Columns, args.Rows); err != nil {
 				return nil
 			}
 			if err := s.term.Resize(args.Columns, args.Rows); err != nil {

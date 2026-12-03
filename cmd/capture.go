@@ -87,7 +87,7 @@ func buildCaptureCmd() *cobra.Command {
 				if sessionID == "" && len(args) == 0 {
 					return fmt.Errorf("no command given: `gotty capture --engine browser -- <command>` or pass --session-id")
 				}
-				base, shutdown, err := browser.NewEmbeddedServer(nil)
+				base, createToken, shutdown, err := browser.NewEmbeddedServer(nil)
 				if err != nil {
 					return err
 				}
@@ -102,6 +102,7 @@ func buildCaptureCmd() *cobra.Command {
 					Timeout:     timeout,
 					Marker:      marker,
 					BrowserPath: browserPath,
+					CreateToken: createToken,
 					GIF:         gifOptions(format, gifFPS, gifDuration, gifMaxFrame, gifOptimize),
 				})
 				if err != nil {

@@ -3,6 +3,7 @@ package utils
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -128,4 +129,39 @@ func fileSize(t *testing.T, path string) int64 {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return info.Size()
+}
+
+// 日志对所有 uid 可读等于泄露会话 id:新文件 0600,由旧版本创建的 0644 文件
+// 在打开时被收紧。
+func TestRotatingWriterOwnerOnlyMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits are not meaningful on Windows")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gotty.log")
+
+	// 模拟旧版本留下的 0644 文件。
+	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewRotatingWriter(path, 10, 1)
+	if err != nil {
+		t.Fatalf("NewRotatingWriter: %v", err)
+	}
+	if st, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("existing log mode = %o, want 600", perm)
+	}
+
+	// 轮转后的新文件同样是 0600。
+	if _, err := w.Write([]byte("0123456789abc\n")); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(w.BackupPath(1)); err == nil && st.Mode().Perm() != 0o600 {
+		t.Fatalf("rotated backup mode = %o, want 600", st.Mode().Perm())
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

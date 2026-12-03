@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -219,6 +218,15 @@ func (server *Server) handleScrollback(w http.ResponseWriter, r *http.Request, s
 	_, _ = w.Write([]byte(resp.Text))
 }
 
+// Waits are the most expensive unauthenticated primitive: a caller-supplied
+// regex is compiled once, then matched against the whole grid every 20 ms for
+// up to five minutes, and every wait pins a handler goroutine and connection.
+// Bound the pattern and the number of in-flight waits.
+const (
+	maxWaitRegexBytes  = 256
+	maxConcurrentWaits = 32
+)
+
 // handleWaitSession implements POST /api/sessions/{id}/wait — the
 // agent-driving "wait for screen state" primitive (tu wait 语义).
 // Long-polls until the screen text matches regex, output stays silent
@@ -229,8 +237,8 @@ func (server *Server) handleWaitSession(w http.ResponseWriter, r *http.Request) 
 		TimeoutMS int    `json:"timeout_ms"`
 		QuietMS   int    `json:"quiet_ms"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if req.Regex == "" && req.QuietMS <= 0 {
@@ -239,6 +247,10 @@ func (server *Server) handleWaitSession(w http.ResponseWriter, r *http.Request) 
 	}
 	var re *regexp.Regexp
 	if req.Regex != "" {
+		if len(req.Regex) > maxWaitRegexBytes {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("regex too long (max %d bytes)", maxWaitRegexBytes))
+			return
+		}
 		compiled, err := regexp.Compile(req.Regex)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid regex: "+err.Error())
@@ -259,6 +271,14 @@ func (server *Server) handleWaitSession(w http.ResponseWriter, r *http.Request) 
 	sess, err := server.manager.Get(r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	select {
+	case server.waitSem <- struct{}{}:
+		defer func() { <-server.waitSem }()
+	default:
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("too many concurrent waits (max %d)", maxConcurrentWaits))
 		return
 	}
 	snap, result, err := sess.Wait(r.Context(), re, timeout, quiet)
@@ -313,8 +333,8 @@ func (server *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req keysRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxKeysBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 
@@ -460,8 +480,8 @@ func (server *Server) handleMouse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req mouseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	if req.Action == "" {
@@ -518,7 +538,8 @@ func (server *Server) handleMouse(w http.ResponseWriter, r *http.Request) {
 				"mouse":      state,
 				"session_id": sess.ID(),
 			})
-		case errors.Is(err, capture.ErrMouseButton), errors.Is(err, capture.ErrMouseAction):
+		case errors.Is(err, capture.ErrMouseButton), errors.Is(err, capture.ErrMouseAction),
+			errors.Is(err, capture.ErrMouseCount):
 			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, session.ErrSessionDestroyed):
 			writeError(w, http.StatusConflict, "session is destroyed")
@@ -571,6 +592,11 @@ func (server *Server) resolveMouseTarget(w http.ResponseWriter, sess *session.Se
 		case req.OnText != "":
 			rw, c, ok = grid.LocateText(req.OnText, req.MatchIndex)
 		default:
+			if len(req.OnRegex) > maxWaitRegexBytes {
+				writeError(w, http.StatusBadRequest,
+					fmt.Sprintf("on_regex too long (max %d bytes)", maxWaitRegexBytes))
+				return 0, 0, "", false
+			}
 			re, err := regexp.Compile(req.OnRegex)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "invalid regex: "+err.Error())
