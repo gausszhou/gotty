@@ -259,10 +259,22 @@ func (s *Session) ID() string { return s.id }
 func (s *Session) CreatedAt() time.Time { return s.createdAt }
 
 // Title returns the display name (empty = automatic numbering).
-func (s *Session) Title() string { return s.title }
+//
+// title is read by REST status/title requests while the manager thread writes
+// it on rename, so it lives under s.mu like the neighbouring accessors (the
+// manager lock orders only map access).
+func (s *Session) Title() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title
+}
 
 // SetTitle updates the display name.
-func (s *Session) SetTitle(title string) { s.title = title }
+func (s *Session) SetTitle(title string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.title = title
+}
 
 // Command returns the command running in the session.
 func (s *Session) Command() string { return s.term.Command() }
@@ -428,7 +440,7 @@ func (s *Session) StateDescription() StateDescription {
 		Args:      s.Args(),
 		PID:       s.PID(),
 		Exited:    s.Exited(),
-		Title:     s.title,
+		Title:     s.Title(),
 		CreatedAt: s.createdAt.Format(time.RFC3339),
 	}
 	// exit code / size are discovered through optional interfaces so test
