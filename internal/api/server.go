@@ -229,7 +229,8 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.Handle("GET /main.js", http.StripPrefix("/", staticFileHandler))
 	apiMux.Handle("GET /favicon.png", http.StripPrefix("/", staticFileHandler))
 
-	var siteHandler http.Handler = apiMux
+	// 写路由先过来源守卫:header 与 gzip 包在外层,403/415 也带上安全头与压缩。
+	var siteHandler http.Handler = server.guardWrite(apiMux)
 	siteHandler = gziphandler.GzipHandler(server.wrapHeaders(siteHandler))
 	siteHandler = server.wrapLogger(siteHandler)
 
