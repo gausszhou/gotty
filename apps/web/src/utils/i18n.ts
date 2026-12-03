@@ -63,10 +63,9 @@ const messages: Record<Lang, Record<string, string>> = {
         'watch.endedMsg': '终端会话已结束或已被销毁。',
         'watch.invalid': '链接无效',
         'watch.invalidMsg': '会话不存在。请确认链接完整，或让对方重新分享。',
-        'watch.noMirror': '无法观看',
-        'watch.noMirrorMsg': '该会话未开启屏幕镜像（--mirror=false），无法只读观看。',
         'watch.openOwn': '打开我的终端',
         'watch.copyLink': '复制链接',
+        'watch.size': '终端尺寸',
     },
     en: {
         'tab.new': 'New session',
@@ -111,10 +110,9 @@ const messages: Record<Lang, Record<string, string>> = {
         'watch.endedMsg': 'This terminal session has ended or was destroyed.',
         'watch.invalid': 'Invalid link',
         'watch.invalidMsg': 'This session does not exist. Check the link or ask the owner to share it again.',
-        'watch.noMirror': 'Cannot watch',
-        'watch.noMirrorMsg': 'This session has no screen mirror (--mirror=false), so it cannot be watched read-only.',
         'watch.openOwn': 'Open my terminal',
         'watch.copyLink': 'Copy link',
+        'watch.size': 'Terminal size',
     },
 }
 

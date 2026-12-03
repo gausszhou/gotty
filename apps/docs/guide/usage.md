@@ -131,8 +131,9 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top", "width": 120, "h
 
 浏览器通过单条多路复用连接 `WS /ws`（子协议 `webtty`）附着到会话，
 二进制路由帧里携带会话 id；只读观察用 `WS /ws?session_id=<id>&mode=mirror`。
-在浏览器里直接打开 `#/watch/<id>` 即可只读观看（顶栏分享按钮复制的就是这条链接），
-不会抢占当前附着者，也不会改变终端尺寸。
+在浏览器里直接打开 `#/watch/<id>` 即可只读观看（顶栏分享按钮复制的就是这条链接）：
+观看页走只读通道 `mode=viewer`，收到与驱动者相同的原始 PTY 字节（颜色/光标/图形），
+不会抢占当前附着者，也不会改变终端尺寸。`mode=mirror` 仍是给 agent 的纯文本脏行视图。
 
 ### Agent 驱动（CLI 与 REST）
 

@@ -1,4 +1,5 @@
-// GoTTY 浏览器级 e2e —— 只读分享:分享按钮 → 观看链接 → 多人观看 → 不抢占/不改尺寸 → 结束态。
+// GoTTY 浏览器级 e2e —— 只读分享:分享按钮 → 观看链接 → 多人观看 → 全保真渲染(颜色)
+// → 不抢占/不改尺寸 → 结束态。
 //
 // 前置(与 scripts/e2e/ 其它场景一致):
 //   ./build/gotty serve --address 127.0.0.1 --port 8080 --permit-write &
@@ -9,7 +10,8 @@
 //
 // 场景:
 //   S0 主页面注入本设备清单 → 顶栏出现分享按钮 → 弹窗链接形如 #/watch/<sid>
-//   S1 新标签打开观看页:只读徽标、正在观看、尺寸与会话一致、屏幕含 marker
+//   S1 新标签打开观看页:只读徽标、正在观看、尺寸与会话一致、屏幕含 marker,
+//      且带 SGR 颜色的输出真的按 ANSI 红渲染(mode=viewer 的原始字节)
 //   S2 第二个观众同时打开:同样渲染 marker(观看通道不抢占、不互斥)
 //   S3 改视口 700×500 → 1500×900:会话 cols/rows 不变(观众绝不发 resize)
 //   S4 销毁会话:观看页切到"会话已结束"
@@ -67,7 +69,7 @@ const created = await fetch(`${APP}api/sessions`, {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
         command: 'sh',
-        args: ['-c', `printf "${MARKER}\\n"; sleep 120`],
+        args: ['-c', `printf "\\033[31m${MARKER}\\033[0m\\n"; sleep 120`],
         width: 80,
         height: 24,
     }),
@@ -132,13 +134,21 @@ await thenable(
     async () => (await v1.viewer.evalJS(`document.querySelector('.xterm-screen')?.innerText || ''`)).includes(MARKER),
     'first viewer screen',
 )
+// mode=viewer 送的是原始 PTY 字节,ANSI 红必须真的被 xterm 解析渲染
+// (--disable-webgl 时走 DOM 渲染器,颜色落在 span.xterm-fg-1 上)。
+const red = await v1.viewer.evalJS(`(() => {
+  const el = document.querySelector('.xterm-rows .xterm-fg-1')
+  return el ? getComputedStyle(el).color : ''
+})()`)
+if (red !== 'rgb(205, 49, 49)') fail(`ANSI red not rendered by the viewer (got ${JSON.stringify(red)})`)
+
 const header = await v1.viewer.evalJS(`document.querySelector('.watch-bar')?.innerText || ''`)
 if (!header.includes('只读观看') && !header.includes('Read-only')) fail(`badge missing: ${header}`)
 // 主页面附着时会把会话 fit 成视口尺寸,所以这里与会话 API 的当前几何比对,
 // 而不是写死创建时的 80×24。
 const geom = await fetch(`${APP}api/sessions/${sid}`).then((r) => r.json())
 if (!header.includes(`${geom.cols}×${geom.rows}`)) fail(`geometry badge missing: ${header}`)
-console.log(`PASS S1 first viewer renders ${MARKER}`)
+console.log(`PASS S1 first viewer renders ${MARKER} with ANSI color`)
 
 // ── S2 第二个观众(并行观看) ──
 const v2 = await openWatch()

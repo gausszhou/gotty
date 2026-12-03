@@ -50,6 +50,8 @@
 | 会话级 | `'4'` (0x34) | S→C | JSON | SetPreferences |
 | 会话级 | `'5'` (0x35) | S→C | JSON 秒数 | SetReconnect：断线后自动重连的延迟；服务端未开 `--reconnect` 时不发此帧（= 只弹窗、手动重连） |
 | 会话级 | `'6'` (0x36) | S→C | — | SetReplayDone（附着时输出尾部重放结束的握手标记，客户端据此开启输入上行） |
+| 会话级 | `'7'` (0x37) | S→C | JSON `MirrorDiffFrame` | MirrorDiff：`mode=mirror` 只读监听的脏行差分（agent 读屏；纯文本，无颜色） |
+| 会话级 | `'G'` (0x47) | S→C | JSON `{cols,rows}` | ViewerGeometry：`mode=viewer` 只读观看的初始几何；观看者从不发送 ResizeTerminal |
 
 > 旧单会话协议中"会话由 URL `?session_id=` 指定"的语义取消，改为
 > Attach 帧显式声明。其余消息类型字节与旧协议完全一致，会话层编解码

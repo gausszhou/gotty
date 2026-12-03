@@ -56,6 +56,21 @@ func (server *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// 用);路由帧长度字段另有 64KiB 上限,输入/输出按 32KB 分块,不会触发。
 	conn.SetReadLimit(16 << 20)
 
+	// 只读观看通道(mode=viewer)同样必须在多路复用之前分流:它订阅原始
+	// PTY 字节(带重放尾部,所见与驱动者一致),但绝不 attach —— 否则会抢占
+	// 驱动者。与 mode=mirror 的区别:mirror 是给 agent 的纯文本脏行视图,
+	// viewer 是给浏览器观看页的全保真视图。
+	if isViewerRequest(r.URL.Query()) {
+		sess, err := server.manager.Get(r.URL.Query().Get("session_id"))
+		if err != nil {
+			log.Printf("Viewer session not found for %s: %s", r.RemoteAddr, r.URL.Query().Get("session_id"))
+			conn.Close(websocket.StatusPolicyViolation, "session not found")
+			return
+		}
+		server.serveViewerConnection(r, conn, sess)
+		return
+	}
+
 	// 只读监视通道(mode=mirror)不抢占、不写 PTY,必须在多路复用之前分流 ——
 	// 一旦进入多路复用,Attach 会独占会话并把其他附着者(真人/agent)挤掉。
 	if isMonitorRequest(r.URL.Query()) {
