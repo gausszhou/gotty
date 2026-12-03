@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,7 +156,21 @@ type sessionStatusResponse struct {
 // (alive → existing session) or resurrect the recorded session
 // (record → rebuild with the recorded command, run_count+1).
 // Without an id the server generates one (legacy clients).
+// createTokenHeader carries the token an in-process helper (browser capture
+// engine) presents when it creates sessions via the embedded loopback listener.
+const createTokenHeader = "X-Gotty-Create-Token"
+
 func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	// Session creation is the exec primitive: every created session runs a
+	// caller-chosen command as this process's uid. On the embedded helper the
+	// listener is loopback-only but other local principals can reach it, so a
+	// create token separates the helper from the rest of the host.
+	if token := server.options.SessionCreateToken; token != "" {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(createTokenHeader)), []byte(token)) != 1 {
+			writeError(w, http.StatusForbidden, "session creation requires the embedded helper token")
+			return
+		}
+	}
 	var req createSessionRequest
 	if err := decodeJSON(w, r, &req, maxCreateBodyBytes); err != nil && !errors.Is(err, io.EOF) {
 		writeDecodeError(w, err)

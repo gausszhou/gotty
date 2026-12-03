@@ -6,6 +6,14 @@ type Options struct {
 	Port        string `json:"port" flagName:"port" flagSName:"p" flagDescribe:"Port number to listen" default:"9049"`
 	PermitWrite bool   `json:"permit_write" flagName:"permit-write" flagSName:"w" flagDescribe:"Permit clients to write to the TTY (BE CAREFUL)" default:"true"`
 
+	// SessionCreateToken, when non-empty, makes POST /api/sessions require the
+	// X-Gotty-Create-Token header. It exists for in-process helpers that boot the
+	// full unauthenticated API on loopback (the browser capture engine): the
+	// helper creates sessions itself, while another local principal that finds
+	// the ephemeral port cannot. No CLI flag — it is set programmatically, so an
+	// operator cannot accidentally publish it.
+	SessionCreateToken string `json:"-"`
+
 	TitleFormat     string `json:"title_format" flagName:"title-format" flagDescribe:"Title format of browser window" default:"GoTTY - {{ .command }}@{{ .hostname }}"`
 	EnableReconnect bool   `json:"enable_reconnect" flagName:"reconnect" flagDescribe:"Enable reconnection" default:"false"`
 	ReconnectTime   int    `json:"reconnect_time" flagName:"reconnect-time" flagDescribe:"Time to reconnect" default:"10"`

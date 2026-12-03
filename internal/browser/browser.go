@@ -58,6 +58,10 @@ type BrowserOptions struct {
 	// it up in PATH (google-chrome, chromium, …).
 	BrowserPath string
 
+	// CreateToken is the token NewEmbeddedServer requires on
+	// POST /api/sessions. Empty leaves the endpoint ungated (a plain server).
+	CreateToken string
+
 	// GIF enables animated recording: frames are screenshots taken at
 	// ~FPS during the run and returned in Frames for the caller to encode
 	// (nil = single screenshot, the --format png behavior).
@@ -109,7 +113,7 @@ func RunBrowser(base string, opts BrowserOptions) (*BrowserResult, error) {
 	sid := opts.SessionID
 	if sid == "" {
 		sid = utils.RandomString(16)
-		if err := createRemoteSession(ctx, base, sid, opts.Command, opts.Args, cols, rows); err != nil {
+		if err := createRemoteSession(ctx, base, opts.CreateToken, sid, opts.Command, opts.Args, cols, rows); err != nil {
 			return nil, err
 		}
 	}
@@ -301,7 +305,7 @@ func waitFor(ctx context.Context, timeout time.Duration, cond func(context.Conte
 	}
 }
 
-func createRemoteSession(ctx context.Context, base, sid, command string, args []string, cols, rows int) error {
+func createRemoteSession(ctx context.Context, base, token, sid, command string, args []string, cols, rows int) error {
 	body, _ := json.Marshal(map[string]any{
 		"id": sid, "command": command, "args": args,
 		"width": cols, "height": rows,
@@ -309,6 +313,9 @@ func createRemoteSession(ctx context.Context, base, sid, command string, args []
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sessions", bytes.NewReader(body))
 	if err != nil {
 		return err
+	}
+	if token != "" {
+		req.Header.Set("X-Gotty-Create-Token", token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
