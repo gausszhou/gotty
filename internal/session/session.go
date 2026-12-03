@@ -309,10 +309,18 @@ func (s *Session) Resize(cols, rows int) error {
 	if err := terminal.ValidateSize(cols, rows); err != nil {
 		return err
 	}
+	return s.resizeTerminal(cols, rows)
+}
+
+// resizeTerminal applies one successful size change: PTY, mirror grid, and
+// read-only viewers. Every resize entrypoint goes through here so viewers can
+// never be left rendering the driver's previous geometry.
+func (s *Session) resizeTerminal(cols, rows int) error {
 	if err := s.term.Resize(cols, rows); err != nil {
 		return err
 	}
 	s.syncMirrorSize(cols, rows)
+	s.announceGeometry(cols, rows)
 	return nil
 }
 
@@ -620,9 +628,11 @@ type viewer struct {
 	// startSeq is s.total at registration: chunks beginning before it are
 	// part of the replay snapshot and must not be sent live.
 	startSeq int64
-	ch       chan []byte
-	done     chan struct{}
-	once     sync.Once
+	// ch carries fully encoded server frames: output chunks and geometry
+	// updates, in the order they happened.
+	ch   chan []byte
+	done chan struct{}
+	once sync.Once
 }
 
 // ViewerOptions configures ServeViewer.
@@ -684,8 +694,8 @@ func (s *Session) ServeViewer(ctx context.Context, conn io.ReadWriter, opts View
 			return terminal.ErrTerminalClosed
 		case <-v.done:
 			return errViewerDropped
-		case chunk := <-v.ch:
-			if _, err := conn.Write(terminal.EncodeOutput(chunk)); err != nil {
+		case frame := <-v.ch:
+			if _, err := conn.Write(frame); err != nil {
 				return err
 			}
 		}
@@ -700,6 +710,27 @@ func (s *Session) removeViewer(v *viewer) {
 	delete(s.viewers, v)
 	s.outMu.Unlock()
 	v.once.Do(func() { close(v.done) })
+}
+
+// announceGeometry pushes the current PTY size to every viewer, so a resize by
+// the driver is reflected on the watch page immediately instead of leaving the
+// viewer on stale geometry. Same backpressure policy as output: a viewer whose
+// queue is full is dropped and reconnects for a fresh snapshot.
+func (s *Session) announceGeometry(cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	frame := terminal.EncodeViewerGeometry(cols, rows)
+	s.outMu.Lock()
+	for v := range s.viewers {
+		select {
+		case v.ch <- frame:
+		default:
+			delete(s.viewers, v)
+			v.once.Do(func() { close(v.done) })
+		}
+	}
+	s.outMu.Unlock()
 }
 
 // bridge pumps bytes in both directions.
@@ -898,16 +929,19 @@ func (s *Session) pumpChunk(chunk []byte) {
 	// (it reconnects and gets a fresh replay snapshot) rather than stalling
 	// the single PTY pump that the attached client also depends on.
 	if len(s.viewers) > 0 {
-		var shared []byte
+		// Viewers get fully encoded frames (not raw chunks): the same queue
+		// also carries out-of-band ViewerGeometry updates from resizes, so a
+		// viewer that connects mid-session still renders the current size.
+		var frame []byte
 		for v := range s.viewers {
 			if chunkStart < v.startSeq {
 				continue
 			}
-			if shared == nil {
-				shared = append([]byte(nil), chunk...)
+			if frame == nil {
+				frame = terminal.EncodeOutput(chunk)
 			}
 			select {
-			case v.ch <- shared:
+			case v.ch <- frame:
 			default:
 				delete(s.viewers, v)
 				v.once.Do(func() { close(v.done) })
@@ -1008,10 +1042,9 @@ func (s *Session) masterToSlave(ctx context.Context, conn io.ReadWriter, opts At
 			if err := terminal.ValidateSize(args.Columns, args.Rows); err != nil {
 				return nil
 			}
-			if err := s.term.Resize(args.Columns, args.Rows); err != nil {
+			if err := s.resizeTerminal(args.Columns, args.Rows); err != nil {
 				return fmt.Errorf("failed to resize terminal: %w", err)
 			}
-			s.syncMirrorSize(args.Columns, args.Rows)
 			// 记录最近一次成功尺寸,供恢复会话时 jitterSize 使用。
 			s.mu.Lock()
 			s.lastCols, s.lastRows = args.Columns, args.Rows

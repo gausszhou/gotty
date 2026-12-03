@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -183,5 +184,107 @@ func TestViewerDoesNotPreemptAttach(t *testing.T) {
 	viewerReadUntil(t, viewer, "viewer-coexist")
 	if state := sess.State(); state != session.StateRunning {
 		t.Fatalf("viewer changed the attach state to %s, want running", state)
+	}
+}
+
+// viewerReadUntilClose blocks until the connection closes and reports the
+// close status plus the error text (which carries the close reason).
+func viewerReadUntilClose(t *testing.T, conn *websocket.Conn) (websocket.StatusCode, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		if _, _, err := conn.Reader(ctx); err != nil {
+			return websocket.CloseStatus(err), err.Error()
+		}
+	}
+}
+
+// TestViewerReceivesGeometryOnDriverResize keeps the watch page in sync: a
+// resize from the attached driver must be pushed to viewers as a new
+// ViewerGeometry frame.
+func TestViewerReceivesGeometryOnDriverResize(t *testing.T) {
+	ts, _ := newAgentTestServer(t, false, true)
+	id := createAgentSession(t, ts, "read a; sleep 30")
+
+	browser := dialMultiplex(t, ts)
+	defer browser.CloseNow()
+	sendRoute(t, browser, id, terminal.Attach, nil)
+	if _, msg := readRoute(t, browser); msg.Type != terminal.AttachOK {
+		t.Fatalf("unexpected attach answer %q", msg.Type)
+	}
+	readRouteUntil(t, browser, terminal.SetReplayDone)
+
+	viewer := viewerDial(t, ts, id)
+	defer viewer.CloseNow()
+	viewerExpectInit(t, viewer)
+
+	sendRoute(t, browser, id, terminal.ResizeTerminal, []byte(`{"columns":100,"rows":40}`))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		typ, payload := viewerReadFrame(t, viewer)
+		if typ != terminal.ViewerGeometry {
+			continue
+		}
+		geom, err := terminal.DecodeViewerGeometry(payload)
+		if err != nil {
+			t.Fatalf("decode geometry: %s", err)
+		}
+		if geom.Cols == 100 && geom.Rows == 40 {
+			return
+		}
+	}
+	t.Fatal("viewer never received the driver's new geometry (100x40)")
+}
+
+// TestViewerClosedWithExitedStatus is the natural-exit path: when the process
+// exits (not a REST destroy), the viewer gets a clean 1001 "session exited"
+// close so the watch page can show the end state instead of reconnecting
+// forever.
+func TestViewerClosedWithExitedStatus(t *testing.T) {
+	ts, _ := newAgentTestServer(t, false, true)
+	id := createAgentSession(t, ts, "sleep 1")
+
+	viewer := viewerDial(t, ts, id)
+	defer viewer.CloseNow()
+	viewerExpectInit(t, viewer)
+
+	status, text := viewerReadUntilClose(t, viewer)
+	if status != websocket.StatusGoingAway {
+		t.Fatalf("close status = %d (%s), want 1001 going away", int(status), text)
+	}
+	if !strings.Contains(text, "session exited") {
+		t.Fatalf("close reason = %q, want it to mention session exited", text)
+	}
+}
+
+// TestViewerClosedWithDestroyedStatus is the REST-destroy path: the browser
+// gets 1001 "session destroyed" rather than an abrupt EOF, so the watch page
+// can show the end state directly.
+func TestViewerClosedWithDestroyedStatus(t *testing.T) {
+	ts, _ := newAgentTestServer(t, false, true)
+	id := createAgentSession(t, ts, "read a; sleep 30")
+
+	viewer := viewerDial(t, ts, id)
+	defer viewer.CloseNow()
+	viewerExpectInit(t, viewer)
+
+	req, err := http.NewRequest(http.MethodDelete, ts.URL+"/api/sessions/"+id, nil)
+	if err != nil {
+		t.Fatalf("build delete request: %s", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("delete session: %s", err)
+	}
+	resp.Body.Close()
+
+	status, text := viewerReadUntilClose(t, viewer)
+	if status != websocket.StatusGoingAway {
+		t.Fatalf("close status = %d (%s), want 1001 going away", int(status), text)
+	}
+	if !strings.Contains(text, "session destroyed") {
+		t.Fatalf("close reason = %q, want it to mention session destroyed", text)
 	}
 }

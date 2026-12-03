@@ -15,6 +15,7 @@
 //   S2 第二个观众同时打开:同样渲染 marker(观看通道不抢占、不互斥)
 //   S3 改视口 700×500 → 1500×900:会话 cols/rows 不变(观众绝不发 resize)
 //   S4 销毁会话:观看页切到"会话已结束"
+//   S5 驱动者进程自行退出(非 DELETE):同样切到"会话已结束",不会无限重连
 const APP = process.env.E2E_APP || 'http://127.0.0.1:8080/'
 const CDP = process.env.E2E_CDP || 'http://127.0.0.1:9222'
 const MARKER = 'WATCH-E2E-OK'
@@ -113,13 +114,15 @@ if (!link.endsWith(wantPath)) fail(`share link = ${link}, want suffix ${wantPath
 console.log(`PASS S0 share link: ${link}`)
 
 // ── S1 第一个观众 ──
-async function openWatch() {
+async function openWatch(url = link) {
     const browser = await fetch(`${CDP}/json/version`).then((r) => r.json())
     const bws = await connect(browser.webSocketDebuggerUrl)
-    await bws.send('Target.createTarget', { url: link })
+    await bws.send('Target.createTarget', { url })
     await sleep(1200)
     const targets = await fetch(`${CDP}/json`).then((r) => r.json())
-    const target = targets.find((t) => t.type === 'page' && t.url.includes(`#/watch/${sid}`) && t.id !== page.id)
+    // 精确匹配本次 createTarget 的 URL:多个观看标签页并存时,模糊匹配会
+    // 连到最早那个标签页,测试就变成自己连自己。
+    const target = targets.find((t) => t.type === 'page' && t.url === url && t.id !== page.id)
     if (!target) fail('watch target not found')
     const viewer = await connect(target.webSocketDebuggerUrl)
     await viewer.send('Page.enable')
@@ -186,16 +189,44 @@ await thenable(
 )
 console.log('PASS S4 watch page shows session ended')
 
+// ── S5 进程自行退出(不是 DELETE)→ 结束态 ──
+const shortLived = await fetch(`${APP}api/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+        command: 'sh',
+        // 4s 后自行退出:先让观众连上并看到输出,再验证"退出 → 结束态"。
+        args: ['-c', 'printf "bye\\n"; sleep 4'],
+        width: 80,
+        height: 24,
+    }),
+}).then((r) => r.json())
+if (!shortLived.id) fail(`create short-lived session: ${JSON.stringify(shortLived)}`)
+const exitViewer = await openWatch(new URL(`#/watch/${shortLived.id}`, APP).href)
+await thenable(
+    async () => (await exitViewer.viewer.evalJS(`document.querySelector('.xterm-screen')?.innerText || ''`)).includes('bye'),
+    'short-lived session screen',
+)
+await thenable(
+    async () => {
+        const notice = await exitViewer.viewer.evalJS(`document.querySelector('.watch-notice')?.innerText || ''`)
+        return notice.includes('会话已结束') || notice.includes('Session ended')
+    },
+    'ended notice after natural exit',
+)
+console.log('PASS S5 natural exit ends the watch page')
+
 // ── 清理:关闭观众标签页 ──
 const browser = await fetch(`${CDP}/json/version`).then((r) => r.json())
 const bws = await connect(browser.webSocketDebuggerUrl)
-for (const id of [v1.targetId, v2.targetId]) {
+for (const id of [v1.targetId, v2.targetId, exitViewer.targetId]) {
     await bws.send('Target.closeTarget', { targetId: id })
 }
 bws.ws.close()
 main.ws.close()
 v1.viewer.ws.close()
 v2.viewer.ws.close()
+exitViewer.viewer.ws.close()
 console.log('PASS watch-share e2e')
 // CDP 的 WebSocket 关闭是异步的;显式退出避免脚本挂在事件循环上。
 process.exit(0)

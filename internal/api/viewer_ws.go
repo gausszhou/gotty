@@ -60,10 +60,18 @@ func (server *Server) serveViewerConnection(r *http.Request, conn *websocket.Con
 	err := sess.ServeViewer(ctx, &wsConn{conn: conn, ctx: ctx}, session.ViewerOptions{
 		WindowTitle: server.attachWindowTitle(sess, r.RemoteAddr),
 	})
-	// Give the watch page a clean "session destroyed" close instead of the
-	// generic abnormal close, so it can show the end state without probing.
-	if sess.State() == session.StateDestroyed {
+	// Give the watch page a clean end signal instead of the generic abnormal
+	// close, so it can show the final state without probing: destruction and a
+	// process that simply exited are both terminal for a viewer.
+	//
+	// The exited case keys off ErrTerminalClosed rather than sess.Exited():
+	// the pump sees PTY EOF before the process is reaped, so Exited() can still
+	// read false at this point and the close would degrade to an abrupt EOF.
+	switch {
+	case sess.State() == session.StateDestroyed:
 		_ = conn.Close(websocket.StatusGoingAway, "session destroyed")
+	case errors.Is(err, terminal.ErrTerminalClosed):
+		_ = conn.Close(websocket.StatusGoingAway, "session exited")
 	}
 	switch {
 	case err == nil, errors.Is(err, terminal.ErrTerminalClosed),

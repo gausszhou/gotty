@@ -1,5 +1,8 @@
 # 只读观看(watch)设计
 
+> 状态：**已实现**（A：顶栏分享入口 + 只读观看页；B：`mode=viewer` 全保真
+> 扇出、几何随驱动者 resize 广播、销毁/自然退出终态；2026-12-03）
+
 为什么:一个会话同时只有一个附着者(`Session.Attach` 抢占语义),把带会话 id
 的普通链接发给别人等于"接管",会把人踢下线。这里给"只看不接管"一条独立通道,
 做成浏览器里开箱即用的分享。
@@ -30,8 +33,10 @@
   (只读徽标、标题、连接状态、终端尺寸、复制链接、打开我的终端),下面是终端。
 - 浏览器不发 `ResizeTerminal`;窗口变化只缩放本地字号(整屏始终可见)。
 - 状态机:`connecting → live`;断线 `reconnecting`(指数退避 0.5s→5s,重连后
-  重新走 init + 重放);会话销毁 → `ended`(服务端以 1001 "session destroyed"
-  关闭);会话不存在 → `invalid`。
+  重新走 init + 重放);**会话销毁或进程自行退出 → `ended`**(服务端分别以
+  1001 "session destroyed" / "session exited" 关闭);会话不存在(404)→
+  `invalid`;探测失败(断网/服务重启中)只重试,不判终态(复用
+  `probeSession` 三态)。
 
 ## 4. 实现
 
@@ -44,6 +49,9 @@
   重放快照),绝不让慢速观众阻塞唯一的 PTY pump。
 - `Session.ServeViewer` 写入顺序:标题 → 几何(`'G'`)→ 重放尾部 → replay-done
   → 实时字节;注册与快照在同一把锁内完成,无重复/丢失。
+- 驱动者 resize(`Session.Resize` 或 attach 的 `ResizeTerminal`)走
+  `resizeTerminal`:PTY → 镜像网格 → **向所有 viewer 广播新的 `'G'` 帧**;
+  观看页随之重排,不会停留在旧几何。
 - 观看通道**不做 attach 时的 SIGWINCH 抖动**:观看者不得扰动驱动者。代价是
   若节目屏幕来自重放尾部之外的历史(比如 vim 很久之前的整屏绘制),可能显示
   不完整,等下一次重绘收敛。

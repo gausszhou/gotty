@@ -305,3 +305,43 @@ func TestPumpDropsSlowViewer(t *testing.T) {
 	}
 	waitViewerTotal(t, sess, 2)
 }
+
+// TestViewerReceivesGeometryOnResize verifies that a driver resize is pushed
+// to viewers as a new geometry frame, so the watch page never keeps rendering
+// the previous size.
+func TestViewerReceivesGeometryOnResize(t *testing.T) {
+	factory, _ := stubFactory()
+	m := NewManager(WithTerminalFactory(factory))
+	sess, err := m.Create("mock", nil)
+	if err != nil {
+		t.Fatalf("failed to create session: %s", err)
+	}
+
+	conn := newViewerRecordingConn()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = sess.ServeViewer(ctx, conn, ViewerOptions{}) }()
+	waitViewerCount(t, sess, 1)
+
+	// Drain the init handshake: title, initial geometry, replay-done.
+	for _, want := range []byte{terminal.SetWindowTitle, terminal.ViewerGeometry, terminal.SetReplayDone} {
+		if frame := nextViewerFrame(t, conn.ch); frame[0] != want {
+			t.Fatalf("init frame = %q, want type %q", frame[:1], want)
+		}
+	}
+
+	if err := sess.resizeTerminal(100, 40); err != nil {
+		t.Fatalf("resizeTerminal: %s", err)
+	}
+	frame := nextViewerFrame(t, conn.ch)
+	if frame[0] != terminal.ViewerGeometry {
+		t.Fatalf("frame after resize = %q, want ViewerGeometry", frame[:1])
+	}
+	geom, err := terminal.DecodeViewerGeometry(frame[1:])
+	if err != nil {
+		t.Fatalf("decode geometry: %s", err)
+	}
+	if geom.Cols != 100 || geom.Rows != 40 {
+		t.Fatalf("geometry after resize = %dx%d, want 100x40", geom.Cols, geom.Rows)
+	}
+}

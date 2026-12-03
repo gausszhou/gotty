@@ -1,6 +1,6 @@
 # WebSocket 连接复用与二进制路由协议设计
 
-> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接）
+> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
 > 关联：`docs/design/feat-architecture.md` §5.2（WebSocket 附着）、§6（二进制协议）
 
 ## 1. 背景与动机
@@ -164,6 +164,14 @@ Ping 仍为**连接级**消息（5 秒周期，见 `multiplexer.ts` 的 `PING_IN
   本就收不到输出，断开可接受。
 - 检测是**连接级**的：一条 WS 上的多个逻辑通道共享一次探测，判死则一起断
   （它们本来就在同一条 TCP 上）。
+
+### 2.7 只读观看通道(mode=viewer)
+
+`GET /ws?session_id=…&mode=viewer` 与 `mode=mirror` 一样是**单会话连接**：在
+进入多路复用之前分流，因此观看者不会 attach、不会被抢占语义影响，也永远
+不发送 `ResizeTerminal`。区别在载荷 —— mirror 推送纯文本脏行，viewer 推送
+原始 PTY 字节(颜色/图形)加 `'G'` 几何帧与重放尾部，浏览器观看页据此做到
+全保真。实现见 [`readonly-watch.md`](readonly-watch.md)。
 
 ## 3. 会话附着与抢占
 

@@ -64,6 +64,7 @@ const ws = new WebSocket(page.webSocketDebuggerUrl)
 | `scripts/e2e/manifest-flow.mjs` | boot 空清单停空态卡片(不自动创建)→ 点卡片创建 → ＋ 新建 → 销毁(清单条目移除)→ 轮询无僵尸 → 刷新恢复 |
 | `scripts/e2e/resilience.mjs` | 空态卡片点击创建;会话已销毁 → TerminalPane 自动重建(服务端复活) |
 | `scripts/e2e/exit-switch.mjs` | 页签里 `exit`:页签消失后自动切到最近使用的页签(MRU,不是相邻页签);最后一个页签退出 → 空态卡片、无残留 pane |
+| `scripts/e2e/watch-share.mjs` | 分享链接(`#/watch/<id>`)→ 双观众并行观看 → ANSI 颜色全保真 → 观众改视口不改会话几何 → 销毁/自然退出的结束态 |
 
 临时探索脚本(未沉淀的)可放 `/tmp/cdp-*.mjs`,但**结论场景请沉淀回 `scripts/e2e/`**。
 

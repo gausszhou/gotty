@@ -32,7 +32,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import Terminal from './Terminal.vue'
-import { getSession } from '../utils/api'
+import { probeSession } from '../utils/api'
 import { copyToClipboard } from '../utils/clipboard'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
@@ -187,8 +187,9 @@ function connect() {
     ws.onclose = (ev) => {
         ws = null
         if (disposed) return
-        // 1001 "session destroyed":会话被销毁(REST DELETE)。
-        if (ev.code === 1001 && (ev.reason || '').toLowerCase().includes('destroyed')) {
+        // 1001:会话被销毁(REST DELETE)或进程自行退出 —— 两者都是终态。
+        const reason = (ev.reason || '').toLowerCase()
+        if (ev.code === 1001 && (reason.includes('destroyed') || reason.includes('exited'))) {
             phase.value = 'ended'
             return
         }
@@ -206,18 +207,16 @@ function connect() {
 
 async function scheduleRetry() {
     if (disposed) return
-    // 重连前确认会话还在:进程退出/被销毁后不该无限重试。
-    try {
-        const s = await getSession(sid)
-        if (disposed) return
-        if (!s || s.state === 'destroyed') {
-            phase.value = 'ended'
-            return
-        }
-        if (s.title) setTitle(s.title)
-    } catch {
-        // 服务端不可用:继续退避重试
+    // 重连前用三态探测确认会话还在:destroyed/exited 是终态;探测失败
+    // (断网、服务重启中)只说明"没问到",必须继续退避重试,不能判死 ——
+    // 否则一次网络抖动就会把仍在运行的会话显示成"已结束"。
+    const probe = await probeSession(sid)
+    if (disposed) return
+    if (probe.kind === 'gone') {
+        phase.value = 'ended'
+        return
     }
+    if (probe.kind === 'alive' && probe.session.title) setTitle(probe.session.title)
     const delay = Math.min(5000, 500 * 2 ** Math.min(attempt, 4))
     attempt += 1
     phase.value = 'reconnecting'
@@ -255,23 +254,17 @@ onMounted(async () => {
     }
     window.addEventListener('resize', scheduleFit)
 
-    // 先确认会话存在:链接拼错/会话已销毁时给出明确状态,而不是空白终端。
-    try {
-        const s = await getSession(sid)
-        if (disposed) return
-        if (!s) {
-            phase.value = 'invalid'
-            return
-        }
-        setTitle(s.title || s.command || sid)
-        if (s.state === 'destroyed') {
-            phase.value = 'ended'
-            return
-        }
-    } catch {
-        // 服务端暂时不可用:让 WS 侧的重试负责
-    }
+    // 先确认会话存在:链接拼错 → invalid;已销毁/进程已退出 → ended;
+    // 探测失败只说明服务端暂时不可达,照常连 WS(失败后按退避重试)。
+    const probe = await probeSession(sid)
     if (disposed) return
+    if (probe.kind === 'gone') {
+        phase.value = probe.reason === 'not-found' ? 'invalid' : 'ended'
+        return
+    }
+    if (probe.kind === 'alive') {
+        setTitle(probe.session.title || probe.session.command || sid)
+    }
     connect()
 })
 
