@@ -12,6 +12,15 @@
       @create="createNewSession"
       @changed="refreshStatus"
       @settings="settingsOpen = true"
+      @share="shareOpen = true"
+    />
+
+    <!-- 分享弹窗:复制当前会话的只读观看链接 -->
+    <ShareModal
+      :open="shareOpen"
+      :session-id="activeSession?.id ?? ''"
+      :title="activeSession?.title"
+      @close="shareOpen = false"
     />
 
     <!-- 设置弹窗(收纳主题 + 语言 + 页面标题) -->
@@ -61,6 +70,7 @@ import { ref, onMounted, onBeforeUnmount } from 'vue'
 import TabBar from './components/TabBar.vue'
 import TerminalPane from './components/TerminalPane.vue'
 import SettingsModal from './components/SettingsModal.vue'
+import ShareModal from './components/ShareModal.vue'
 import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
 import { applyLang, currentLangPref, notifyLangChange, t, type LangPref } from './utils/i18n'
@@ -84,6 +94,8 @@ const themePref = ref<ThemePref>(currentThemePref())
 const langPref = ref<LangPref>(currentLangPref())
 // 设置弹窗可见性(右上角 ⚙ 打开,收纳主题 + 语言切换)
 const settingsOpen = ref(false)
+// 分享弹窗可见性(右上角分享按钮打开,复制只读观看链接)
+const shareOpen = ref(false)
 
 // 主题切换:设置弹窗选择偏好,解析成实际主题 → 写 CSS 变量 → 广播给 xterm
 function onThemeSelect(pref: ThemePref) {

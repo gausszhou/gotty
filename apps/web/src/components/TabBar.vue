@@ -37,6 +37,14 @@
         {{ latency }}ms
       </div>
       <button
+        v-if="activeSessionId"
+        class="icon-btn"
+        :title="t('share.open')"
+        @click="emit('share')"
+      >
+        <Share2 :size="15" />
+      </button>
+      <button
         class="icon-btn"
         :title="t('settings.open')"
         @click="emit('settings')"
@@ -49,7 +57,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { Settings } from 'lucide-vue-next'
+import { Settings, Share2 } from 'lucide-vue-next'
 import { destroySession, type SessionInfo } from '../utils/api'
 import { removeFromManifest, type ManifestEntry } from '../utils/manifest'
 import { loadTabOrder, saveTabOrder } from '../utils/tabOrder'
@@ -84,6 +92,7 @@ const emit = defineEmits<{
     (e: 'create'): void
     // 请求打开设置弹窗(主题 + 语言,由 App 统一管理)
     (e: 'settings'): void
+    (e: 'share'): void
     // 清单/存活状态已改变,请求上层重新拉取
     (e: 'changed'): void
 }>()
