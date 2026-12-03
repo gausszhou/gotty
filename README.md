@@ -342,7 +342,13 @@ Instead of a proxy you can terminate TLS in GoTTY itself: `gotty serve -t`
   itself; binding `0.0.0.0` is an explicit opt-in and must never expose an
   unencrypted, write-enabled instance.
 - `--ws-origin '^https://tty\.example\.com$'` rejects cross-site WebSocket
-  connections from other origins.
+  connections from other origins. The same regex doubles as the allowlist for
+  REST origins (see next bullet).
+- REST writes are origin-bound: a browser request must be same-origin
+  (`Origin` / `Sec-Fetch-Site`) and declare `Content-Type: application/json`,
+  otherwise it answers 403/415. The page sends `X-Frame-Options: SAMEORIGIN`
+  and `frame-ancestors 'self'`, and `/api/` responses are `no-store`. To embed
+  the page from another origin, allow that origin in `--ws-origin`.
 - Restrict which commands sessions may run by giving `serve` a fixed command
   (e.g. `gotty serve tmux new -A -s gotty`), see
   [Multiple Clients](#multiple-clients-one-terminal).

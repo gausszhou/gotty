@@ -290,7 +290,11 @@ sudo certbot --nginx -d tty.example.com     # 签发 + 自动续期 TLS
 - 默认绑 `127.0.0.1`（仅本机可访问）；除非 TLS 由 GoTTY 自己终结，不要改成
   `0.0.0.0`，绝不要把未加密且可写的实例暴露出去。
 - `--ws-origin '^https://tty\.example\.com$'` 拒绝其他来源的跨站
-  WebSocket 连接。
+  WebSocket 连接；同一个正则也是 REST 来源白名单(见下一条)。
+- REST 写接口做来源绑定:浏览器请求必须同源(`Origin` / `Sec-Fetch-Site`),
+  body 必须声明 `application/json`,否则 403/415。页面带
+  `X-Frame-Options: SAMEORIGIN` 与 `frame-ancestors 'self'`,`/api/` 响应
+  `no-store`。确需在其他来源内嵌页面时,把该来源写进 `--ws-origin`。
 - 给 `serve` 一个固定命令来限制会话可运行的命令(如
   `gotty serve tmux new -A -s gotty`),见[多客户端共用一个终端](#多客户端共用一个终端)。
 - 所有部署都上 TLS:走代理(上文)或 `-t`。完整选项参考见
