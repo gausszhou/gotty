@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 )
 
 // RunOptions holds a set of configurations for Server.Run().
@@ -50,6 +51,19 @@ func (server *Server) wrapHeaders(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// todo add version
 		w.Header().Set("Server", "GoTTY")
+		// The page drives a real PTY. Framing it lets another origin overlay a
+		// decoy and have the victim's keystrokes land in that shell, so framing
+		// stays same-origin; a dashboard that proxies the page on the same host
+		// still works.
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			// Session ids and screen contents are capabilities: neither the
+			// browser nor an intermediary may cache them.
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		handler.ServeHTTP(w, r)
 	})
 }
