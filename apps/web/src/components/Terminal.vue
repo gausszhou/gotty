@@ -18,7 +18,14 @@ const props = defineProps<{
     // 使用 DOM 渲染器而非 WebGL:图形协议图片(image addon)在 DOM
     // 渲染器下以 img 元素渲染,截图/合成最稳(capture 渲染页用)。
     domRenderer?: boolean
+    // attach(默认):正常可输入的终端。
+    // watch:只读观看页复用同一套渲染(addon/主题/图片),但禁用输入、
+    // 不挂剪贴板 addon(OSC 52 可写观众剪贴板)、不自动 fit —— 观看者
+    // 的窗口大小不能改变驱动者的 PTY 几何,改用 fitToGeometry()。
+    mode?: 'attach' | 'watch'
 }>()
+
+const watchMode = props.mode === 'watch'
 
 const emit = defineEmits<{
     // 服务端 SetWindowTitle 帧;不再直接写 document.title,
@@ -95,7 +102,9 @@ onMounted(() => {
   const fontSize = Number.isFinite(fontFamilyParsed) ? fontFamilyParsed : FONT_SIZE_FALLBACK
 
   term = new XTerminal({
-    cursorBlink: true,
+    // 观看页:只读 —— 不接受键盘/输入法,不闪光标。
+    disableStdin: watchMode,
+    cursorBlink: !watchMode,
     fontSize,
     fontFamily,
     theme: terminalTheme(),
@@ -110,8 +119,9 @@ onMounted(() => {
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.loadAddon(new WebLinksAddon())
-  // OSC 52:终端内程序(vim/tmux/ssh)读写浏览器系统剪贴板
-  loadClipboardAddon(term)
+  // OSC 52:终端内程序(vim/tmux/ssh)读写浏览器系统剪贴板。
+  // 观看页不挂:否则被观看的程序可以写观众的剪贴板。
+  if (!watchMode) loadClipboardAddon(term)
 
   // 图形协议图片(kitty / sixel / iTerm2 inline):chafa/img2sixel 等
   // 输出在终端里显示为真实图片(WebGL 渲染器下以 overlay 层覆盖)。
@@ -141,8 +151,9 @@ onMounted(() => {
 
   term.open(terminalEl.value!)
 
-  // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)
-  useXTermClipboard(term)
+  // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)。
+  // 观看页没有上行输入,不需要这些绑定(选区复制仍可用浏览器原生菜单)。
+  if (!watchMode) useXTermClipboard(term)
 
   // 程序设置的终端标题(OSC 0/2,如 vim 的 "vim - file"):
   // xterm 解析后经 onTitleChange 上报,上层据此更新页签标题
@@ -157,10 +168,14 @@ onMounted(() => {
     fit()
   }
 
-  requestAnimationFrame(() => {
-    resizeHandler()
-    window.addEventListener('resize', resizeHandler)
-  })
+  // 观看页不做容器 fit:几何由服务端 ViewerGeometry 帧决定,窗口变化只
+  // 缩放字号(见 fitToGeometry),由 WatchView 在 resize/re-fit 时调用。
+  if (!watchMode) {
+    requestAnimationFrame(() => {
+      resizeHandler()
+      window.addEventListener('resize', resizeHandler)
+    })
+  }
 
   // 跟随亮/暗主题,动态切换 xterm 内部的配色(纯渲染层;不向 PTY 同步)
   unsubscribeTheme = onThemeChange(() => {
@@ -200,6 +215,41 @@ function publishCellWidth() {
   if (width > 0) {
     document.documentElement.style.setProperty('--term-cell-w', width + 'px')
   }
+}
+
+// fitToGeometry 把本地终端调到会话几何并把字号缩到容器内。
+//
+// 观看页的关键约束:这里只改本地 cols/rows/字号,绝不发送 ResizeTerminal ——
+// 观众窗口大小不能改变驱动者的 PTY。字号按"容器尺寸 / 会话几何"迭代反推,
+// 让整屏始终可见(窗口过小时字变小,而不是折行/裁剪)。
+let fitGeometrySeq = 0
+async function fitToGeometry(cols: number, rows: number) {
+  if (!term || cols <= 0 || rows <= 0) return
+  if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows)
+
+  const seq = ++fitGeometrySeq
+  const host = terminalEl.value
+  const screen = host?.querySelector('.xterm-screen') as HTMLElement | null
+  if (!host || !screen) return
+  const availW = host.clientWidth - 8
+  const availH = host.clientHeight - 8
+  if (availW <= 0 || availH <= 0) return
+
+  let size = Number.parseFloat(cssVar('--term-font-size', String(FONT_SIZE_FALLBACK)))
+  if (!Number.isFinite(size) || size <= 0) size = FONT_SIZE_FALLBACK
+  for (let i = 0; i < 3; i++) {
+    term.options.fontSize = size
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (seq !== fitGeometrySeq) return
+    const rect = screen.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const scale = Math.min(availW / rect.width, availH / rect.height, 1)
+    if (scale >= 0.98) break
+    const next = Math.max(6, Math.floor(size * scale))
+    if (next === size) break
+    size = next
+  }
+  term.options.fontSize = size
 }
 
 function info() {
@@ -306,6 +356,7 @@ function capture(): string | null {
 defineExpose({
   info,
   write,
+  fitToGeometry,
   setWindowTitle,
   setPreferences,
   onInput,

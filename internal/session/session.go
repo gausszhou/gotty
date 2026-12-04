@@ -137,6 +137,12 @@ type Session struct {
 	// the tail that was just replayed to this client).
 	replaySeq int64
 
+	// viewers are read-only subscribers of the same byte stream (the browser
+	// watch page, mode=viewer). They never write to the PTY, never change the
+	// terminal size and never take part in attach preemption; the pump fans
+	// each chunk out to them as well. Guarded by outMu.
+	viewers map[*viewer]struct{}
+
 	// out keeps the most recent terminal output so that a fresh attach
 	// can replay its tail (the client screen would otherwise stay blank
 	// until the process produces new output).
@@ -303,10 +309,18 @@ func (s *Session) Resize(cols, rows int) error {
 	if err := terminal.ValidateSize(cols, rows); err != nil {
 		return err
 	}
+	return s.resizeTerminal(cols, rows)
+}
+
+// resizeTerminal applies one successful size change: PTY, mirror grid, and
+// read-only viewers. Every resize entrypoint goes through here so viewers can
+// never be left rendering the driver's previous geometry.
+func (s *Session) resizeTerminal(cols, rows int) error {
 	if err := s.term.Resize(cols, rows); err != nil {
 		return err
 	}
 	s.syncMirrorSize(cols, rows)
+	s.announceGeometry(cols, rows)
 	return nil
 }
 
@@ -586,6 +600,139 @@ func (s *Session) LastTouched() time.Time {
 	return s.lastTouched
 }
 
+// ── Read-only viewers (mode=viewer) ──
+//
+// A viewer is a second consumer of the PTY byte stream: it receives the same
+// bytes as the attached client (colors, cursor movement, graphics protocols —
+// full fidelity) after the same replay tail, but it can never write input,
+// never resizes the terminal (the size belongs to the driver) and never takes
+// part in attach preemption. This is what the browser watch page subscribes
+// to; the screen mirror (mode=mirror) stays the agent-facing, text-only view.
+//
+// A viewer does not touch lastTouched either, so watching never keeps an idle
+// session alive.
+
+const (
+	// viewerQueueChunks bounds how far a viewer may fall behind before it is
+	// dropped. 64 chunks (>1 MiB at the 32 KiB pump chunk size) is plenty for
+	// a browser on a slow link; beyond that, reconnecting for a fresh replay
+	// snapshot is better than stalling the pump the driver also depends on.
+	viewerQueueChunks = 64
+)
+
+// errViewerDropped is returned by ServeViewer when the pump dropped this
+// viewer for falling behind.
+var errViewerDropped = errors.New("viewer dropped: consumer too slow")
+
+type viewer struct {
+	// startSeq is s.total at registration: chunks beginning before it are
+	// part of the replay snapshot and must not be sent live.
+	startSeq int64
+	// ch carries fully encoded server frames: output chunks and geometry
+	// updates, in the order they happened.
+	ch   chan []byte
+	done chan struct{}
+	once sync.Once
+}
+
+// ViewerOptions configures ServeViewer.
+type ViewerOptions struct {
+	// WindowTitle is the encoded SetWindowTitle frame sent before output.
+	WindowTitle []byte
+}
+
+// ServeViewer streams session output to a read-only subscriber until ctx is
+// cancelled, the session ends, or the subscriber falls too far behind.
+//
+// It writes (in order): the window title, the current geometry, the replay
+// tail and the replay-done marker, then live output chunks. Registration and
+// the replay snapshot are taken atomically under outMu, so no byte is both
+// replayed and delivered live.
+func (s *Session) ServeViewer(ctx context.Context, conn io.ReadWriter, opts ViewerOptions) error {
+	if s.State() == StateDestroyed {
+		return terminal.ErrTerminalClosed
+	}
+
+	v := &viewer{
+		ch:   make(chan []byte, viewerQueueChunks),
+		done: make(chan struct{}),
+	}
+	s.outMu.Lock()
+	v.startSeq = s.total
+	if s.viewers == nil {
+		s.viewers = make(map[*viewer]struct{})
+	}
+	s.viewers[v] = struct{}{}
+	snapshot := s.out.Bytes()
+	s.outMu.Unlock()
+	defer s.removeViewer(v)
+
+	cols, rows := s.currentSize()
+	for _, frame := range [][]byte{
+		terminal.EncodeWindowTitle(opts.WindowTitle),
+		terminal.EncodeViewerGeometry(cols, rows),
+	} {
+		if _, err := conn.Write(frame); err != nil {
+			return fmt.Errorf("failed to send viewer init frame: %w", err)
+		}
+	}
+	// Replaying the tail is what makes the watch page show the screen as it
+	// is right now, not a blank terminal until the next output arrives. Unlike
+	// attach there is no SIGWINCH jitter: a viewer must not perturb the PTY.
+	if err := s.replayOutput(conn, snapshot); err != nil {
+		return err
+	}
+	if _, err := conn.Write(terminal.EncodeReplayDone()); err != nil {
+		return err
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.termExited:
+			return terminal.ErrTerminalClosed
+		case <-v.done:
+			return errViewerDropped
+		case frame := <-v.ch:
+			if _, err := conn.Write(frame); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// removeViewer unregisters a viewer and wakes a ServeViewer goroutine that is
+// still selecting on its done channel. Safe to call more than once: the pump
+// may have dropped the viewer first.
+func (s *Session) removeViewer(v *viewer) {
+	s.outMu.Lock()
+	delete(s.viewers, v)
+	s.outMu.Unlock()
+	v.once.Do(func() { close(v.done) })
+}
+
+// announceGeometry pushes the current PTY size to every viewer, so a resize by
+// the driver is reflected on the watch page immediately instead of leaving the
+// viewer on stale geometry. Same backpressure policy as output: a viewer whose
+// queue is full is dropped and reconnects for a fresh snapshot.
+func (s *Session) announceGeometry(cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	frame := terminal.EncodeViewerGeometry(cols, rows)
+	s.outMu.Lock()
+	for v := range s.viewers {
+		select {
+		case v.ch <- frame:
+		default:
+			delete(s.viewers, v)
+			v.once.Do(func() { close(v.done) })
+		}
+	}
+	s.outMu.Unlock()
+}
+
 // bridge pumps bytes in both directions.
 func (s *Session) bridge(ctx context.Context, conn io.ReadWriter, opts AttachOptions) error {
 	// 刷新/重连时重放最近一段输出(attachReplayTailBytes),让新客户端
@@ -777,6 +924,30 @@ func (s *Session) pumpChunk(chunk []byte) {
 		deliverTo = s.conn
 		s.mu.Unlock()
 	}
+	// Fan the chunk out to read-only viewers registered before it started.
+	// Sends are non-blocking: a viewer that falls too far behind is dropped
+	// (it reconnects and gets a fresh replay snapshot) rather than stalling
+	// the single PTY pump that the attached client also depends on.
+	if len(s.viewers) > 0 {
+		// Viewers get fully encoded frames (not raw chunks): the same queue
+		// also carries out-of-band ViewerGeometry updates from resizes, so a
+		// viewer that connects mid-session still renders the current size.
+		var frame []byte
+		for v := range s.viewers {
+			if chunkStart < v.startSeq {
+				continue
+			}
+			if frame == nil {
+				frame = terminal.EncodeOutput(chunk)
+			}
+			select {
+			case v.ch <- frame:
+			default:
+				delete(s.viewers, v)
+				v.once.Do(func() { close(v.done) })
+			}
+		}
+	}
 	s.outMu.Unlock()
 
 	if len(chunk) == 0 {
@@ -871,10 +1042,9 @@ func (s *Session) masterToSlave(ctx context.Context, conn io.ReadWriter, opts At
 			if err := terminal.ValidateSize(args.Columns, args.Rows); err != nil {
 				return nil
 			}
-			if err := s.term.Resize(args.Columns, args.Rows); err != nil {
+			if err := s.resizeTerminal(args.Columns, args.Rows); err != nil {
 				return fmt.Errorf("failed to resize terminal: %w", err)
 			}
-			s.syncMirrorSize(args.Columns, args.Rows)
 			// 记录最近一次成功尺寸,供恢复会话时 jitterSize 使用。
 			s.mu.Lock()
 			s.lastCols, s.lastRows = args.Columns, args.Rows

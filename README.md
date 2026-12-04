@@ -365,6 +365,20 @@ preempts the first, different ids never preempt each other. For several
 gotty tmux new -A -s gotty top     # viewers see the same screen (they can type by default)
 ```
 
+## Read-only sharing
+
+Every session also has a watch link: the share button in the toolbar copies
+`#/watch/<session-id>`. The watch page subscribes to the read-only viewer
+channel (`/ws?…&mode=viewer`), which streams the same raw PTY bytes the driver
+sees — colours, cursor and images included — so viewers cannot type or change
+the PTY size (even when their window is resized); they see exactly what the
+terminal renders, including the normal echo of your input. Several people can
+watch at once, and leaving does not end the session. This works regardless of
+`--mirror` (the mirror is the separate, text-only agent view).
+
+The link is a capability: anyone who has it can read the live screen, which may
+contain secrets.
+
 # REST API
 
 ```

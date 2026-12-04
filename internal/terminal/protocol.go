@@ -63,6 +63,12 @@ const (
 	// Note: the design note called these 0x37/0x38, but 0x37 is already
 	// MirrorDiff; 'C'/'c' are the free slots in the frame table.
 	CaptureRequest = 'C'
+	// ViewerGeometry (S→C) tells a read-only viewer (`GET /ws?...&mode=viewer`)
+	// the current PTY size, sent before any replayed output. A viewer never
+	// sends ResizeTerminal — the terminal size belongs to the driver — so it
+	// sizes its local screen from this frame instead. Payload is a JSON
+	// ViewerGeometryFrame.
+	ViewerGeometry = 'G'
 )
 
 // Multiplexed WebSocket routing message types (ws-multiplex.md). A single
@@ -188,6 +194,31 @@ func EncodeMirrorDiff(frame MirrorDiffFrame) ([]byte, error) {
 		return nil, err
 	}
 	return EncodeFrame(MirrorDiff, payload), nil
+}
+
+// ViewerGeometryFrame is the payload of a ViewerGeometry frame.
+type ViewerGeometryFrame struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// EncodeViewerGeometry builds a ViewerGeometry frame.
+func EncodeViewerGeometry(cols, rows int) []byte {
+	payload, err := json.Marshal(ViewerGeometryFrame{Cols: cols, Rows: rows})
+	if err != nil {
+		// The struct is marshal-safe; an error here is a programming bug.
+		return EncodeFrame(ViewerGeometry, []byte(`{"cols":0,"rows":0}`))
+	}
+	return EncodeFrame(ViewerGeometry, payload)
+}
+
+// DecodeViewerGeometry parses the payload of a ViewerGeometry frame.
+func DecodeViewerGeometry(payload []byte) (ViewerGeometryFrame, error) {
+	var frame ViewerGeometryFrame
+	if err := json.Unmarshal(payload, &frame); err != nil {
+		return ViewerGeometryFrame{}, fmt.Errorf("invalid viewer geometry payload: %w", err)
+	}
+	return frame, nil
 }
 
 // DecodeMirrorDiff parses the payload of a MirrorDiff frame.
