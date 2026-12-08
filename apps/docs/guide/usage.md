@@ -51,7 +51,7 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | 参数 | 说明 |
 | --- | --- |
 | `-p, --port` | 监听端口（默认 `9049`） |
-| `-a, --address` | 监听地址（默认 `127.0.0.1`，仅本机可访问；对外暴露请显式指定） |
+| `-a, --address` | 监听地址（默认 `127.0.0.1`；也可用关键字 `localhost` / `lan` / `all`，见下） |
 | `-w, --permit-write` | 允许浏览器向终端写输入（**默认 true**，谨慎） |
 | `--reconnect` | 启用客户端断线重连（`--reconnect-time` 控制间隔, 默认 10） |
 | `--max-session` | 最大并发会话数（默认 0 = 不限） |
@@ -72,6 +72,10 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | `--log-file` | 服务端日志落盘路径（默认 `~/.gotty/logs/gotty.log`，追加；空值仅控制台） |
 | `--log-max-size` / `--log-max-backups` | 日志轮转阈值（MiB）与保留份数 |
 | `--close-timeout` | 发信号后强制 kill 的等待秒数（-1 = 禁用） |
+
+`--address` 也接受关键字：`localhost`（127.0.0.1）、`lan`（本机非回环主
+地址，启动时解析）、`all`（0.0.0.0）。解析结果同时用于 HTTP 监听与端口
+映射的监听/目标地址。
 
 默认即可写（`--permit-write` 默认为 true）；只想让浏览器只看不写，
 显式关闭：

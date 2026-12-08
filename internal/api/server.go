@@ -35,6 +35,10 @@ type Server struct {
 	// nil when the subsystem is disabled (embedded capture servers).
 	forwards *forward.Manager
 
+	// listenAddress is options.Address with the localhost/lan/all keywords
+	// resolved (docs/feat/0009 §3); the API reports this concrete value.
+	listenAddress string
+
 	wsOriginMatcher *regexp.Regexp
 
 	activeConns sync.Map // *websocket.Conn -> struct{}
@@ -72,6 +76,10 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 	// Port mappings are validated up front so a malformed file fails startup
 	// before any listener (HTTP or forward) is opened. Bind failures are
 	// handled later, per entry, by Manager.Start.
+	listenAddress, err := resolveListenAddress(options.Address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve listen address `%s`: %w", options.Address, err)
+	}
 	var forwards *forward.Manager
 	if options.EnableForwards {
 		webPort := 0
@@ -88,7 +96,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		}
 		// Listen and dial share the same host: a service bound only to
 		// --address must still be reachable. Wildcards fall back to loopback.
-		forwards = forward.NewManager(options.Address, forward.ResolveTargetHost(options.Address), webPort, store, specs)
+		forwards = forward.NewManager(listenAddress, forward.ResolveTargetHost(listenAddress), webPort, store, specs)
 	}
 
 	return &Server{
@@ -97,6 +105,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		titleTemplate:   titleTemplate,
 		titleStore:      NewTitleStore(options.TitleFile),
 		forwards:        forwards,
+		listenAddress:   listenAddress,
 		wsOriginMatcher: originMatcher,
 		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
@@ -140,7 +149,10 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 		log.Printf("Port number configured to `0`, choosing a random port")
 	}
 
-	hostPort := net.JoinHostPort(server.options.Address, server.options.Port)
+	if server.listenAddress != server.options.Address {
+		log.Printf("Address `%s` resolved to %s", server.options.Address, server.listenAddress)
+	}
+	hostPort := net.JoinHostPort(server.listenAddress, server.options.Port)
 	listener, err := net.Listen("tcp", hostPort)
 	if err != nil {
 		return fmt.Errorf("failed to listen at `%s`: %w", hostPort, err)
@@ -152,7 +164,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	}
 	host, port, _ := net.SplitHostPort(listener.Addr().String())
 	log.Printf("HTTP server is listening at: %s", scheme+"://"+host+":"+port)
-	if server.options.Address == "0.0.0.0" {
+	if server.listenAddress == "0.0.0.0" {
 		for _, address := range listAddresses() {
 			log.Printf("Alternative URL: %s", scheme+"://"+address+":"+port)
 		}

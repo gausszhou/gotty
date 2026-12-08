@@ -123,6 +123,32 @@ func TestGetForwardsSharesListenAddress(t *testing.T) {
 	}
 }
 
+func TestGetForwardsResolvesAddressKeywords(t *testing.T) {
+	cases := []struct {
+		value      string
+		wantListen string
+		wantTarget string
+	}{
+		{"localhost", "127.0.0.1", "127.0.0.1"},
+		// A wildcard listen has no meaningful dial target; loopback is used.
+		{"all", "0.0.0.0", "127.0.0.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			ts, _ := newForwardTestServer(t, func(o *Options) { o.Address = tc.value })
+			code, data := doForwardJSON(t, http.MethodGet, ts.URL+"/api/forwards", "", nil)
+			if code != http.StatusOK {
+				t.Fatalf("GET status = %d, body = %s", code, data)
+			}
+			resp := decodeForwards(t, data)
+			if resp.ListenAddress != tc.wantListen || resp.TargetAddress != tc.wantTarget {
+				t.Fatalf("addresses = %q -> %q, want %q -> %q",
+					resp.ListenAddress, resp.TargetAddress, tc.wantListen, tc.wantTarget)
+			}
+		})
+	}
+}
+
 func TestPutForwardsAppliesAndPersists(t *testing.T) {
 	targetPort := startEchoTarget(t)
 	listenPort := reservePort(t)

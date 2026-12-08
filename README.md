@@ -109,6 +109,11 @@ Open `http://localhost:9049` and click the create card (or **＋** in the tab
 bar) to create a session running the command and attach to it. Without a
 command, the default session command is the login shell (`$SHELL`).
 
+`--address` also accepts three keywords: `localhost` (IPv4 loopback),
+`lan` (this host's primary non-loopback address, resolved at startup) and
+`all` (every interface). Port forwarding uses the same resolved address, so
+`--address lan` exposes both the page and its mappings on the LAN IP.
+
 Session ids are generated **by the client** (16 base36 chars) and kept in a
 per-device list in `localStorage`; the server stores records by id only and
 never exposes a global list. Reloading the page never creates a session —
@@ -217,7 +222,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # or ~/.claude/skills/�
 # Options
 
 ```
--a, --address string        IP address to listen (default: "127.0.0.1") [$GOTTY_ADDRESS]
+-a, --address string        Listen address: IP/hostname, or localhost / lan / all (default: "127.0.0.1") [$GOTTY_ADDRESS]
 -p, --port string           Port number to listen (default: "9049") [$GOTTY_PORT]
 -w, --permit-write          Permit clients to write to the TTY (default: true — BE CAREFUL) [$GOTTY_PERMIT_WRITE]
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]

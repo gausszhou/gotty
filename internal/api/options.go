@@ -2,7 +2,7 @@ package api
 
 // Options configures the HTTP/WebSocket server.
 type Options struct {
-	Address     string `json:"address" flagName:"address" flagSName:"a" flagDescribe:"IP address to listen" default:"127.0.0.1"`
+	Address     string `json:"address" flagName:"address" flagSName:"a" flagDescribe:"IP address to listen (or keyword: localhost / lan / all)" default:"127.0.0.1"`
 	Port        string `json:"port" flagName:"port" flagSName:"p" flagDescribe:"Port number to listen" default:"9049"`
 	PermitWrite bool   `json:"permit_write" flagName:"permit-write" flagSName:"w" flagDescribe:"Permit clients to write to the TTY (BE CAREFUL)" default:"true"`
 

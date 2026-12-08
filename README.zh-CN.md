@@ -101,6 +101,10 @@ gotty serve top
 按钮)即可创建运行该命令的会话并附着。不带命令启动时,默认会话命令为
 登录 shell(`$SHELL`)。
 
+`--address` 还接受三个关键字:`localhost`(IPv4 回环)、`lan`(本机非回环
+主地址,启动时解析)、`all`(所有网卡)。端口映射使用解析后的同一地址:
+`--address lan` 时页面与映射都落在局域网 IP 上。
+
 会话 id 由**客户端生成**(16 位 base36)并保存在设备本地的清单
 (`localStorage`)里;服务端只按 id 保存记录,**不提供全局会话列表**。
 刷新页面**不会自动创建会话**——只重开最近的存活会话,否则停在创建
@@ -170,7 +174,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
 # 选项
 
 ```
--a, --address string        IP address to listen (default: "127.0.0.1") [$GOTTY_ADDRESS]
+-a, --address string        Listen address: IP/hostname, or localhost / lan / all (default: "127.0.0.1") [$GOTTY_ADDRESS]
 -p, --port string           Port number to listen (default: "9049") [$GOTTY_PORT]
 -w, --permit-write          Permit clients to write to the TTY (default: true — BE CAREFUL) [$GOTTY_PERMIT_WRITE]
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
