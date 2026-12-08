@@ -49,21 +49,35 @@
                 :title="t('forwards.remove')"
                 @click="remove(i)"
               >✕</button>
-              <div
-                v-if="row.status"
-                class="forward-status"
-                :class="row.status.active ? 'ok' : 'err'"
-              >{{ statusText(row) }}</div>
+              <div v-if="row.status" class="forward-status">
+                <span :class="row.status.active ? 'ok' : 'err'">{{ statusText(row) }}</span>
+                <a
+                  v-if="row.status.active"
+                  class="forward-link"
+                  :href="httpURL(row.status.listen_port)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="linkTitle(row.status.listen_port)"
+                >
+                  {{ httpURL(row.status.listen_port) }}
+                  <ExternalLink :size="12" />
+                </a>
+              </div>
             </div>
           </div>
 
           <div class="forward-actions">
-            <button class="option-btn" @click="add">{{ t('forwards.add') }}</button>
+            <button class="icon-btn" :title="t('forwards.add')" @click="add">
+              <Plus :size="15" />
+            </button>
             <button
-              class="option-btn option-btn-save"
+              class="icon-btn"
+              :title="t('forwards.save')"
               :disabled="saving"
               @click="save"
-            >{{ t('forwards.save') }}</button>
+            >
+              <Save :size="15" />
+            </button>
           </div>
 
           <div v-if="message" class="forward-message" :class="ok ? 'ok' : 'err'">
@@ -78,6 +92,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { ExternalLink, Plus, Save } from 'lucide-vue-next'
 import { t } from '../utils/i18n'
 import { getForwards, setForwards } from '../utils/api'
 import type { ForwardSpec, ForwardStatus } from '../utils/api'
@@ -153,6 +168,25 @@ function statusText(row: ForwardDraft): string {
         return `${t('forwards.active')} · ${row.status.connections} ${t('forwards.connections')}`
     }
     return row.status.error || t('forwards.failed')
+}
+
+// httpURL 构造映射端口的浏览器地址。通配监听地址回退到当前页面的
+// hostname(浏览器访问 0.0.0.0 没有意义);IPv6 需要方括号。
+function httpHost(): string {
+    let host = listenAddress.value
+    if (!host || host === '0.0.0.0' || host === '::' || host === '[::]') {
+        host = window.location.hostname
+    }
+    host = host.replace(/^\[|\]$/g, '')
+    return host.includes(':') ? `[${host}]` : host
+}
+
+function httpURL(port: number): string {
+    return `http://${httpHost()}:${port}/`
+}
+
+function linkTitle(port: number): string {
+    return `${t('forwards.openLink')}: ${httpURL(port)}`
 }
 
 async function save() {
@@ -343,6 +377,10 @@ async function save() {
 
 .forward-status {
     flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
     font-size: var(--font-size-sm);
     line-height: 1.4;
     padding-left: 2px;
@@ -350,46 +388,59 @@ async function save() {
     overflow-wrap: anywhere;
 }
 
-.forward-status.ok,
+.forward-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--accent);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.forward-link:hover {
+    text-decoration: underline;
+}
+
+.forward-status .ok,
 .forward-message.ok {
     color: var(--net-good);
 }
 
-.forward-status.err,
+.forward-status .err,
 .forward-message.err {
     color: var(--net-bad);
 }
 
 .forward-actions {
     display: flex;
-    gap: var(--gap-md);
+    gap: 4px;
     margin-top: 2px;
 }
 
-.option-btn {
-    flex: 0 0 auto;
-    height: 30px;
-    padding: 0 12px;
-    background: var(--bg-btn-secondary);
-    border: 1px solid var(--border-btn);
-    border-radius: var(--radius-md);
+.icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    background: none;
+    border: none;
     color: var(--fg);
-    font-size: var(--font-size-md);
-    font-family: inherit;
     cursor: pointer;
-    line-height: 1.4;
-    transition: background-color var(--transition-fast) linear,
-        border-color var(--transition-fast) linear;
+    line-height: 1;
+    border-radius: var(--radius-md);
 }
 
-.option-btn:hover {
-    background: var(--bg-btn-secondary-hover);
+.icon-btn:hover {
+    background: var(--hover-toolbar);
     color: var(--fg-bright);
 }
 
-.option-btn:disabled {
+.icon-btn:disabled {
     color: var(--fg-disabled);
     cursor: default;
+    background: none;
 }
 
 .forward-message {
