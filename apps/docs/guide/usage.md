@@ -63,6 +63,7 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | `--timeout` | 空闲会话销毁超时秒数（0 = 禁用） |
 | `--session-file` | 会话记录持久化文件（默认 `~/.gotty/sessions.json`，空 = 关闭） |
 | `--title-file` | 页面标题持久化文件（默认 `~/.gotty/title.json`，空 = 仅内存） |
+| `--forwards-file` | 端口映射持久化文件（默认 `~/.gotty/forwards.json`，空 = 仅内存） |
 | `--width, --height` | 固定终端尺寸（0 = 跟随浏览器窗口） |
 | `--ws-origin` | WebSocket 来源校验正则 |
 | `--title-format` | 页面标题格式，支持模板变量（见下） |
@@ -120,6 +121,8 @@ POST   /api/sessions/:id/mouse     鼠标事件（click/drag/scroll，支持 on_
 GET    /api/sessions/:id/mouse     鼠标与括号粘贴模式状态
 GET    /api/title                  部署级页面标题（浏览器标签页；空 = 未设置）
 PUT    /api/title                  设置页面标题 {"title": "..."}（持久化）
+GET    /api/forwards               端口映射列表与状态（active/error/connections）
+PUT    /api/forwards               整体替换映射 {"forwards":[{"listen_port":2222,"target_port":22}]}
 ```
 
 服务端**不提供会话列表**端点：清单在客户端 localStorage，服务端只按
@@ -216,12 +219,36 @@ gotty capture --format html --out screen.html -- sh -c 'printf "\033[31mRED\033[
 启动时的 `OSC 10/11 ; ?` 颜色查询由 xterm.js 按当前主题应答。主题不会
 在运行时推送给已启动的进程。
 
+## 端口映射
+
+设置弹窗里的「端口映射」在服务的 `--address` 上多开端口，把 TCP 字节流
+转发到本机回环地址的同端口——每行只填两个数字：
+
+```text
+前端口（监听）  2222  →  后端口（目标）  22
+```
+
+保存后立即生效并持久化到 `--forwards-file`（默认
+`~/.gotty/forwards.json`）；删除一行会立即断开该端口上的连接。目标固定为
+`127.0.0.1`，监听地址跟随 `--address`：默认只监听本机，`--address 0.0.0.0`
+时映射也对网络开放，与 Web 端口同一边界。
+
+这是纯 L4 转发，不感知 SSH：认证、主机密钥、会话全部由被映射的服务
+（通常是 sshd）负责。对应地，sshd 看到的所有连接都来自 gotty 进程
+（通常 `127.0.0.1`），按真实源 IP 的日志/封禁会失真，新版 OpenSSH 的
+`PerSourcePenalties` 需要把回环地址加入豁免。同一个
+`/api/forwards` 也接受整体替换（`PUT`），校验错误整体 400，端口被占用
+的行仍会保存并在响应里标记失败。
+
 ## 安全
 
 - `--permit-write` **默认 true**：能打开页面的客户端即可向会话键入；
   只读部署请 `--permit-write=false`，并用 TLS/反向代理保护端口。
 - 默认流量不加密，机密环境务必 `-t` 开启 TLS（证书 `~/.gotty.crt` /
   `~/.gotty.key`，可用 `--tls-crt`/`--tls-key` 覆盖）。
+- 端口映射与 Web 端口同一边界：页面能到达的地方映射也能到达。转发层没有
+  认证，目标固定本机；sshd 侧看到的是 gotty 的地址，源 IP 审计/fail2ban
+  与 `PerSourcePenalties` 需要相应配置。
 
 ## 后台运行
 

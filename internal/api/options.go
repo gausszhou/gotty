@@ -57,6 +57,15 @@ type Options struct {
 	// SessionFile persists the session history (restart-safe). Empty disables it.
 	SessionFile string `json:"session_file" flagName:"session-file" flagDescribe:"File path to persist session history (empty disables, default: ~/.gotty/sessions.json)" default:"~/.gotty/sessions.json"`
 
+	// ForwardsFile persists the port-forwarding list edited from the settings
+	// dialog (docs/feat/0009). Empty keeps the list in memory only.
+	ForwardsFile string `json:"forwards_file" flagName:"forwards-file" flagDescribe:"File path to persist port forwards (empty = memory only, default: ~/.gotty/forwards.json)" default:"~/.gotty/forwards.json"`
+
+	// EnableForwards turns the port-forwarding subsystem on. It is set
+	// programmatically by `gotty serve` only: embedded servers (the capture
+	// browser engine) must never read the operator's file or open listeners.
+	EnableForwards bool `json:"-"`
+
 	// TitleFile persists the deployment-wide page title (browser tab title,
 	// set from the settings dialog). Empty disables persistence (memory only).
 	TitleFile string `json:"title_file" flagName:"title-file" flagDescribe:"File path to persist the page title (empty disables, default: ~/.gotty/title.json)" default:"~/.gotty/title.json"`

@@ -42,6 +42,9 @@ func newTestServer(t *testing.T, modify func(*Options)) (*httptest.Server, *sess
 	if err != nil {
 		t.Fatalf("failed to create server: %s", err)
 	}
+	if srv.forwards != nil {
+		t.Cleanup(srv.forwards.Close)
+	}
 
 	ts := httptest.NewServer(srv.setupHandlers())
 	t.Cleanup(ts.Close)
