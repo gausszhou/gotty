@@ -66,7 +66,7 @@ Layout:
 | `internal/session/` | sessions, attach/preempt, ring replay, mirror plumbing |
 | `internal/capture/` | VT emulator wrapper, rendering (text/HTML/PNG), mouse, locate |
 | `internal/keys/` | key name → bytes |
-| `internal/forward/` | deployment-level TCP port mappings (`--address` port → loopback port; settings dialog, plain L4) |
+| `internal/forward/` | deployment-level TCP port mappings (`--address` port → same-host port; dedicated top-bar dialog, plain L4) |
 | `internal/api/` | HTTP + WebSocket server, REST handlers |
 | `docs/feat/` | feature specs (0001–0009) with implementation status |
 | `docs/design/` | design notes |

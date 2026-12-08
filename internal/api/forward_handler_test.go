@@ -110,6 +110,19 @@ func TestGetForwardsEmpty(t *testing.T) {
 	}
 }
 
+func TestGetForwardsSharesListenAddress(t *testing.T) {
+	const addr = "192.0.2.10"
+	ts, _ := newForwardTestServer(t, func(o *Options) { o.Address = addr })
+	code, data := doForwardJSON(t, http.MethodGet, ts.URL+"/api/forwards", "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET status = %d, body = %s", code, data)
+	}
+	resp := decodeForwards(t, data)
+	if resp.ListenAddress != addr || resp.TargetAddress != addr {
+		t.Fatalf("addresses = %q -> %q, want both %q", resp.ListenAddress, resp.TargetAddress, addr)
+	}
+}
+
 func TestPutForwardsAppliesAndPersists(t *testing.T) {
 	targetPort := startEchoTarget(t)
 	listenPort := reservePort(t)

@@ -48,6 +48,7 @@ type connPair struct {
 // It is safe for concurrent use; Start/Replace/Close are serialized.
 type Manager struct {
 	listenHost string
+	targetHost string
 	webPort    int
 	store      *Store
 	initial    []Spec
@@ -62,10 +63,11 @@ type Manager struct {
 	wg      sync.WaitGroup
 }
 
-// NewManager builds a manager for the given listen host and Web port
-// (webPort == 0 means "unknown, chosen at bind time"). initial is the list
-// loaded from the store.
-func NewManager(listenHost string, webPort int, store *Store, initial []Spec) *Manager {
+// NewManager builds a manager for the given listen host, target host and Web
+// port (webPort == 0 means "unknown, chosen at bind time"). The target host
+// normally equals the listen host (see ResolveTargetHost). initial is the
+// list loaded from the store.
+func NewManager(listenHost, targetHost string, webPort int, store *Store, initial []Spec) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	specs := append([]Spec(nil), initial...)
 	if store == nil {
@@ -73,6 +75,7 @@ func NewManager(listenHost string, webPort int, store *Store, initial []Spec) *M
 	}
 	return &Manager{
 		listenHost: listenHost,
+		targetHost: targetHost,
 		webPort:    webPort,
 		store:      store,
 		initial:    specs,
@@ -80,6 +83,10 @@ func NewManager(listenHost string, webPort int, store *Store, initial []Spec) *M
 		cancel:     cancel,
 	}
 }
+
+// TargetHost is the address mappings dial (same host as the listen address,
+// except wildcards which fall back to loopback).
+func (m *Manager) TargetHost() string { return m.targetHost }
 
 // Validate applies the same rules as Replace (the API pre-checks so it can
 // answer 400 rather than persisting something invalid).
@@ -248,7 +255,7 @@ func (m *Manager) serveLocked(e *entry) {
 
 func (m *Manager) logEntry(e *entry) {
 	listen := net.JoinHostPort(m.listenHost, strconv.Itoa(e.spec.ListenPort))
-	target := net.JoinHostPort(LocalHost, strconv.Itoa(e.spec.TargetPort))
+	target := net.JoinHostPort(m.targetHost, strconv.Itoa(e.spec.TargetPort))
 	if e.active {
 		log.Printf("Port forward: %s -> %s", listen, target)
 		return
@@ -329,7 +336,7 @@ func (m *Manager) handle(e *entry, client net.Conn) {
 	defer m.wg.Done()
 	defer client.Close()
 
-	addr := net.JoinHostPort(LocalHost, strconv.Itoa(e.spec.TargetPort))
+	addr := net.JoinHostPort(m.targetHost, strconv.Itoa(e.spec.TargetPort))
 	dialer := net.Dialer{Timeout: dialTimeout, KeepAlive: keepAlive}
 	target, err := dialer.DialContext(m.ctx, "tcp", addr)
 	if err != nil {

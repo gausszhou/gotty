@@ -86,7 +86,9 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		if err := forward.Validate(specs, webPort); err != nil {
 			return nil, fmt.Errorf("invalid port forwards: %w", err)
 		}
-		forwards = forward.NewManager(options.Address, webPort, store, specs)
+		// Listen and dial share the same host: a service bound only to
+		// --address must still be reachable. Wildcards fall back to loopback.
+		forwards = forward.NewManager(options.Address, forward.ResolveTargetHost(options.Address), webPort, store, specs)
 	}
 
 	return &Server{

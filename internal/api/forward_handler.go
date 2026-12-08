@@ -22,7 +22,7 @@ type forwardsResponse struct {
 func (server *Server) forwardsResponse(statuses []forward.Status) forwardsResponse {
 	return forwardsResponse{
 		ListenAddress: server.options.Address,
-		TargetAddress: forward.LocalHost,
+		TargetAddress: server.forwards.TargetHost(),
 		Forwards:      statuses,
 	}
 }

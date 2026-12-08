@@ -221,22 +221,23 @@ gotty capture --format html --out screen.html -- sh -c 'printf "\033[31mRED\033[
 
 ## 端口映射
 
-设置弹窗里的「端口映射」在服务的 `--address` 上多开端口，把 TCP 字节流
-转发到本机回环地址的同端口——每行只填两个数字：
+顶部栏的端口映射图标（独立弹窗，不在设置里）在服务的 `--address` 上多开
+端口，把 TCP 字节流转发到**同一地址**上的目标端口——每行只填两个数字：
 
 ```text
 前端口（监听）  2222  →  后端口（目标）  22
 ```
 
 保存后立即生效并持久化到 `--forwards-file`（默认
-`~/.gotty/forwards.json`）；删除一行会立即断开该端口上的连接。目标固定为
-`127.0.0.1`，监听地址跟随 `--address`：默认只监听本机，`--address 0.0.0.0`
-时映射也对网络开放，与 Web 端口同一边界。
+`~/.gotty/forwards.json`）；删除一行会立即断开该端口上的连接。监听与目标
+使用同一个地址：`--address 192.168.4.198` 时映射监听并转发到
+`192.168.4.198`；通配地址（`0.0.0.0`/`::`）回退到 `127.0.0.1`。映射端口
+与 Web 端口同一边界：Web 能到达的地方，映射也能到达。
 
 这是纯 L4 转发，不感知 SSH：认证、主机密钥、会话全部由被映射的服务
-（通常是 sshd）负责。对应地，sshd 看到的所有连接都来自 gotty 进程
-（通常 `127.0.0.1`），按真实源 IP 的日志/封禁会失真，新版 OpenSSH 的
-`PerSourcePenalties` 需要把回环地址加入豁免。同一个
+（通常是 sshd）负责。对应地，sshd 看到的所有连接都来自 gotty 进程（即
+监听地址；回环部署才是 `127.0.0.1`），按真实源 IP 的日志/封禁会失真，
+新版 OpenSSH 的 `PerSourcePenalties` 需要把该地址加入豁免。同一个
 `/api/forwards` 也接受整体替换（`PUT`），校验错误整体 400，端口被占用
 的行仍会保存并在响应里标记失败。
 
@@ -247,8 +248,8 @@ gotty capture --format html --out screen.html -- sh -c 'printf "\033[31mRED\033[
 - 默认流量不加密，机密环境务必 `-t` 开启 TLS（证书 `~/.gotty.crt` /
   `~/.gotty.key`，可用 `--tls-crt`/`--tls-key` 覆盖）。
 - 端口映射与 Web 端口同一边界：页面能到达的地方映射也能到达。转发层没有
-  认证，目标固定本机；sshd 侧看到的是 gotty 的地址，源 IP 审计/fail2ban
-  与 `PerSourcePenalties` 需要相应配置。
+  认证，目标地址与监听地址相同（通配回退本机回环）；sshd 侧看到的是 gotty
+  的地址，源 IP 审计/fail2ban 与 `PerSourcePenalties` 需要相应配置。
 
 ## 后台运行
 

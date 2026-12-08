@@ -24,10 +24,14 @@ func freePort(t *testing.T) int {
 
 // startEcho accepts connections and echoes everything back until EOF.
 func startEcho(t *testing.T) int {
+	return startEchoOn(t, "127.0.0.1")
+}
+
+func startEchoOn(t *testing.T, host string) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
-		t.Fatalf("echo listen: %s", err)
+		t.Fatalf("echo listen on %s: %s", host, err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
@@ -55,6 +59,23 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestResolveTargetHost(t *testing.T) {
+	cases := map[string]string{
+		"127.0.0.1":     "127.0.0.1",
+		"192.168.4.198": "192.168.4.198",
+		"::1":           "::1",
+		"":              LoopbackHost,
+		"0.0.0.0":       LoopbackHost,
+		"::":            LoopbackHost,
+		"[::]":          LoopbackHost,
+	}
+	for listen, want := range cases {
+		if got := ResolveTargetHost(listen); got != want {
+			t.Errorf("ResolveTargetHost(%q) = %q, want %q", listen, got, want)
+		}
+	}
 }
 
 func TestValidate(t *testing.T) {
@@ -151,7 +172,7 @@ func TestForwardTrafficAndConnections(t *testing.T) {
 	listenPort := freePort(t)
 	store := NewStore(filepath.Join(t.TempDir(), "forwards.json"))
 
-	m := NewManager("127.0.0.1", 0, store, []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, store, []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
 	t.Cleanup(m.Close)
 
 	statuses := m.Start()
@@ -218,7 +239,7 @@ func TestHalfClosePropagates(t *testing.T) {
 	targetPort := ln.Addr().(*net.TCPAddr).Port
 	listenPort := freePort(t)
 
-	m := NewManager("127.0.0.1", 0, NewStore(""), []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, NewStore(""), []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
 	t.Cleanup(m.Close)
 	if statuses := m.Start(); len(statuses) != 1 || !statuses[0].Active {
 		t.Fatalf("start statuses = %+v", statuses)
@@ -245,6 +266,41 @@ func TestHalfClosePropagates(t *testing.T) {
 	}
 }
 
+func TestTargetHostIsUsed(t *testing.T) {
+	// Bind the echo target to 127.0.0.2 so a dial to 127.0.0.1 cannot reach
+	// it: success proves the manager uses the configured target host rather
+	// than a hardcoded loopback default.
+	probe, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 not available: %s", err)
+	}
+	_ = probe.Close()
+
+	targetPort := startEchoOn(t, "127.0.0.2")
+	listenPort := freePort(t)
+	m := NewManager("127.0.0.1", "127.0.0.2", 0, NewStore(""), []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
+	t.Cleanup(m.Close)
+	if statuses := m.Start(); len(statuses) != 1 || !statuses[0].Active {
+		t.Fatalf("start statuses = %+v", statuses)
+	}
+
+	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(listenPort)))
+	if err != nil {
+		t.Fatalf("dial mapped port: %s", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ok")); err != nil {
+		t.Fatalf("write: %s", err)
+	}
+	buf := make([]byte, 2)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read: %s", err)
+	}
+	if string(buf) != "ok" {
+		t.Fatalf("echo = %q", buf)
+	}
+}
+
 func TestBindFailureIsPerEntry(t *testing.T) {
 	targetPort := startEcho(t)
 	busyPort := freePort(t)
@@ -259,7 +315,7 @@ func TestBindFailureIsPerEntry(t *testing.T) {
 	goodPort := freePort(t)
 	path := filepath.Join(t.TempDir(), "forwards.json")
 	store := NewStore(path)
-	m := NewManager("127.0.0.1", 0, store, nil)
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, store, nil)
 	t.Cleanup(m.Close)
 	m.Start()
 
@@ -293,7 +349,7 @@ func TestBindFailureIsPerEntry(t *testing.T) {
 func TestCloseDropsConnections(t *testing.T) {
 	targetPort := startEcho(t)
 	listenPort := freePort(t)
-	m := NewManager("127.0.0.1", 0, NewStore(""), []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, NewStore(""), []Spec{{ListenPort: listenPort, TargetPort: targetPort}})
 	if statuses := m.Start(); len(statuses) != 1 || !statuses[0].Active {
 		t.Fatalf("start statuses = %+v", statuses)
 	}

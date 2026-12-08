@@ -1,26 +1,27 @@
 # 优化 9:端口映射 —— 通过 gotty 暴露本机端口
 
 > 状态:**已实施(2026-12-08)** —— `internal/forward` + `GET/PUT /api/forwards`
-> + 设置页 + 单测/e2e 均已落地,见 §7。
+> + 独立弹窗 + 单测/e2e 均已落地,见 §7。
 >
 > 背景:用户希望通过 SSH 客户端访问运行 gotty 的机器(sshd 在 22),但机器上
 > 只开放了 gotty 的监听端口。曾考虑两条路:在 gotty 内实现 SSH 协议,或在同一
 > 端口上嗅探 HTTP/SSH 并复用——两者都要把认证、主机密钥、会话、PTY 搬进 gotty,
 > 与"sshd 已经把这些做对了"的事实冲突。最终方案是**端口映射**:gotty 在
-> `--address` 上额外监听用户指定的端口,把原始 TCP 字节流转发给本机回环端口。
+> `--address` 上额外监听用户指定的端口,把原始 TCP 字节流转发到同一监听地址上的目标端口。
 > SSH 的一切语义仍属于 sshd。
 >
-> 决策要点见 [ADR 0002](../adr/0002-local-port-forwarding.md):纯 L4、目标限本机
-> 回环、监听跟随 `--address`、设置页维护 + 文件持久化、绑定失败尽力而为。
+> 决策要点见 [ADR 0002](../adr/0002-local-port-forwarding.md):纯 L4、目标地址跟随
+> 监听地址、独立弹窗维护 + 文件持久化、绑定失败尽力而为。
 > 本文件展开实现细节与验收。
 
 ## 1. 目标与范围
 
-- 在设置弹窗里维护一张**端口映射**表:每行两个数字——前端口(监听)与后端口
-  (目标),保存后立即生效,并持久化到 `--forwards-file`。
+- 通过顶部栏的独立入口打开**端口映射**弹窗,维护一张映射表:每行两个数字——
+  前端口(监听)与后端口(目标),保存后立即生效,并持久化到 `--forwards-file`。
 - 映射只做 TCP 字节转发,不解析、不终结、不感知 SSH;sshd 负责认证与主机密钥。
-- 目标地址固定 `127.0.0.1`(IPv4 回环),监听地址固定取 `--address`。页面不提供
-  主机输入框。
+- 监听与目标使用**同一个地址**:监听地址取 `--address`,目标地址也是它;
+  通配地址(`0.0.0.0`/`::`,包括空地址)回退到 `127.0.0.1`(dial 通配地址没有
+  可移植语义)。页面不提供主机输入框。
 - 映射不进入会话管理器,不占用 `--max-session`,不受 `--timeout` 影响。
 
 ## 2. 现状盘点
@@ -38,12 +39,12 @@
 ### 3.1 领域与术语
 
 **端口映射(Port Forwarding)**:一条部署级设置,在 `--address` 上监听指定端口,
-把 TCP 字节流转发到本机回环地址的指定端口。由设置页维护并持久化,不含 SSH
+把 TCP 字节流转发到同一监听地址上的指定端口。由独立弹窗维护并持久化,不含 SSH
 语义。术语已写入根 `CONTEXT.md`。
 
 ### 3.2 配置面
 
-- 唯一入口是设置弹窗;**不提供 `--forward` 之类的映射参数**。
+- 唯一入口是端口映射弹窗;**不提供 `--forward` 之类的映射参数**。
 - 新增 `--forwards-file`(默认 `~/.gotty/forwards.json`;空字符串 = 只存内存,
   重启丢失),支持 `GOTTY_FORWARDS_FILE` 与 config.json 的 `forwards_file`。
 - 文件只保存用户意图(两个端口),运行状态(`active/error/connections`)不落盘:
@@ -73,8 +74,8 @@ PUT /api/forwards
 
 ```json
 {
-  "listen_address": "127.0.0.1",
-  "target_address": "127.0.0.1",
+  "listen_address": "192.168.4.198",
+  "target_address": "192.168.4.198",
   "forwards": [
     {"listen_port": 2222, "target_port": 22, "active": true, "error": "", "connections": 1}
   ]
@@ -109,8 +110,8 @@ PUT /api/forwards
 - `Server.Run` 在会话管理器之后、HTTP 监听之前绑定映射(尽力而为),逐条打印:
 
   ```
-  Port forward: 127.0.0.1:2222 -> 127.0.0.1:22
-  Port forward FAILED: 127.0.0.1:8080 -> 127.0.0.1:80: listen tcp ...: address already in use
+  Port forward: 192.168.4.198:2222 -> 192.168.4.198:22
+  Port forward FAILED: 192.168.4.198:8080 -> 192.168.4.198:80: listen tcp ...: address already in use
   Port forwards: 1 active, 1 failed
   ```
 
@@ -121,7 +122,8 @@ PUT /api/forwards
 
 ### 3.5 连接语义
 
-- 接受连接 → 以 `127.0.0.1:<后端口>` 为目标 dial,超时 10s;dial 失败则关闭
+- 接受连接 → 以 `<--address>:<后端口>` 为目标 dial(通配回退 `127.0.0.1`),
+  超时 10s;dial 失败则关闭
   客户端连接并记日志。
 - 双向 `io.Copy`,任一方向 EOF 时向对端 `CloseWrite` 传播半关闭;两个方向都
   结束后才关闭整条连接(`ssh` 在远端 `exit` 后能正常退出)。
@@ -138,17 +140,17 @@ PUT /api/forwards
   活动转发连接 → 等待 goroutine 退出;沿用现有"第二次 Ctrl-C 强杀"逻辑。
 - 转发 goroutine 不阻塞进程退出:连接关闭后拷贝应立即返回。
 
-### 3.7 设置页
+### 3.7 端口映射弹窗
 
-- `SettingsModal.vue` 新增"端口映射"区(放在页面标题之后),结构:
-  - 顶部只读说明:`监听地址: <--address>` / `目标地址: 127.0.0.1`;
+- `PortForwardingModal.vue`(独立弹窗,顶部栏 Network 图标打开),结构:
+  - 顶部只读说明:`监听地址: <--address>` / `目标地址: <--address>`;
   - 每行:前端口输入框 → 后端口输入框 → 状态徽标(正常 / 失败:原因 /
     当前连接数)→ 删除按钮;
   - "添加映射"按钮;保存按钮(`PUT` 整体提交)。
-- 打开弹窗时 `GET` 一次;保存后用响应刷新,不做轮询。
-- 客户端先做基本校验(整数、1–65535、前端口不重复、不等于 Web 端口),服务端
-  仍完整校验;服务端 `error` 原样显示在该行。
-- 文案与其余设置一致,中文/英文两份 i18n(`settings.*` 命名空间)。
+- 顶部栏 Network 图标是入口;打开弹窗时 `GET` 一次,保存后用响应刷新,不做轮询。
+- 客户端先做基本校验(整数、1–65535、前端口不重复),Web 端口冲突等由服务端
+  完整校验;服务端 `error` 原样显示在该行。
+- 文案与其余界面一致,中文/英文两份 i18n(`forwards.*` 命名空间)。
 
 ### 3.8 安全与可观测性
 
@@ -159,10 +161,10 @@ PUT /api/forwards
 - 连接级只记错误(dial 失败、Accept 失败),不逐连接打访问日志;连接数通过
   `GET` 暴露。
 - 纯 L4 的固有后果:sshd 看到的所有连接都来自 gotty 进程地址(通常
-  `127.0.0.1`)。文档与启动日志需提示:
+  `--address`;通配地址时为 `127.0.0.1`)。文档与启动日志需提示:
   - sshd 日志/fail2ban 失去真实来源;
   - 新版 OpenSSH 的 `PerSourcePenalties` 会按同一来源惩罚,需要
-    `PerSourcePenaltyExemptList 127.0.0.1`(或关闭该机制),否则一个客户端
+    `PerSourcePenaltyExemptList <--address>`(回环部署则为 `127.0.0.1`,或关闭该机制),否则一个客户端
     爆破可能连累所有人。
 - `--address 0.0.0.0` 时映射端口也对外;`--address 127.0.0.1`(默认)时只在
   本机可达。安全说明写入 `README.md` 与 `apps/docs/guide/usage.md`。
@@ -180,9 +182,9 @@ PUT /api/forwards
 | `internal/api/forward_handler_test.go`(新) | API 契约、校验、部分失败、跨站 403、持久化失败 |
 | `cmd/serve.go` | 置 `EnableForwards = true` |
 | `apps/web/src/utils/api.ts` | 类型 + `getForwards` / `setForwards` |
-| `apps/web/src/components/SettingsModal.vue` | 端口映射区(增删行、状态、保存) |
-| `apps/web/src/utils/i18n.ts` | 中英文案 |
-| `apps/web/src/style/index.css` | 行/徽标样式(复用 0006 token) |
+| `apps/web/src/components/PortForwardingModal.vue`(新) | 独立弹窗:增删行、状态、保存 |
+| `apps/web/src/components/TabBar.vue`、`App.vue` | 顶部栏入口 + 弹窗挂载 |
+| `apps/web/src/utils/i18n.ts` | 中英文案(`forwards.*`) |
 | `README.md`、`README.zh-CN.md`、`apps/docs/guide/usage.md` | 功能说明 + 安全说明 |
 | `docs/adr/0002-local-port-forwarding.md`、`CONTEXT.md`、`docs/feat/index.md` | 决策与术语 |
 
@@ -209,10 +211,10 @@ PUT /api/forwards
   4. 重启 gotty 后映射仍在(文件持久化);
   5. 损坏的 forwards 文件 → 启动失败且错误信息含路径;
   6. 浏览器跨站 `PUT` → 403,普通 `curl PUT` → 200。
-- 人工验收(文档记录,不依赖 CI 的 sshd):`ssh -p 2222 127.0.0.1` 能登录本机
+- 人工验收(文档记录,不依赖 CI 的 sshd):`ssh -p 2222 <--address>` 能登录本机
   sshd;连接空闲超过 `--timeout` 不被断开。
 - 验收标准:
-  1. 设置页"添加 2222 → 22 → 保存"后立即可 `ssh -p 2222` 登录,重启后仍在;
+  1. 弹窗"添加 2222 → 22 → 保存"后立即可 `ssh -p 2222` 登录,重启后仍在;
   2. 端口被占用时该行显示失败原因,配置仍保存,其余映射正常;
   3. 删除行会立即断开该端口上的连接,并提示;
   4. 任何 HTTP/会话功能不受影响;`--timeout` 不影响转发连接。
@@ -222,11 +224,12 @@ PUT /api/forwards
 1. **同端口 HTTP/SSH 复用** —— 需要协议嗅探与错误恢复,且与 TLS 组合复杂;
    本功能是独立端口。
 2. **在 gotty 内实现 SSH 服务器** —— 认证、主机密钥、会话、PTY 都归 sshd。
-3. **远程目标** —— 目标固定 `127.0.0.1`;转发到内网其他机器是另一类代理能力。
+3. **任意远程目标** —— 目标地址与监听地址相同(本机接口),通配地址回退
+   `127.0.0.1`;转发到内网其他机器是另一类代理能力。
 4. **源 IP 透传** —— PROXY protocol(原版 OpenSSH 不支持)与透明代理(需 root)
    都不在范围内。
 5. **UDP / TLS 终结 / 端口范围映射**。
-6. **CLI 映射参数** —— 唯一入口是设置页与 JSON 文件。
+6. **CLI 映射参数** —— 唯一入口是端口映射弹窗与 JSON 文件。
 7. **连接数上限与自动重试** —— 依赖 OS 与 sshd 的限制;失败由用户再次保存触发。
 8. **SSH 协议感知**(仅放行 SSH、审计命令、限流)。
 
@@ -237,7 +240,7 @@ PUT /api/forwards
 | 映射管理 | 校验、监听器生命周期、连接跟踪、整体替换 diff、半关闭转发、无空闲超时、Accept 退避 | `internal/forward/{forward,store,manager}.go` |
 | API | `GET/PUT /api/forwards`;整体替换、校验 400、绑定失败逐条降级且仍落盘、删除即断连、变更审计日志 | `internal/api/forward_handler.go` |
 | 启动/关闭 | `api.New` 加载并校验;`Server.Run` 在 HTTP 前绑定、关闭时先断转发连接;内嵌服务用 `EnableForwards` 隔离 | `internal/api/server.go`、`internal/api/options.go`、`cmd/serve.go` |
-| 设置页 | 「端口映射」区:两端口输入、状态徽标(含连接数)、添加/删除、保存;中英文案 | `apps/web/src/components/SettingsModal.vue`、`utils/api.ts`、`utils/i18n.ts` |
+| 独立弹窗 | 顶部栏 Network 图标 → 端口映射弹窗:两端口输入、状态徽标(含连接数)、添加/删除、保存;中英文案 | `apps/web/src/components/PortForwardingModal.vue`、`TabBar.vue`、`App.vue`、`utils/api.ts`、`utils/i18n.ts` |
 | 测试 | 校验/文件/转发/半关闭/断连/绑定失败;API 契约、400、跨站 403、503;e2e 覆盖持久化、重启、清空、损坏文件 | `internal/forward/forward_test.go`、`internal/api/forward_handler_test.go`、`scripts/e2e/port-forwarding.sh`(CI) |
 
 与设计的偏差:无。真实 sshd 登录作为人工验收项;CI 里用 gotty 自身的 HTTP

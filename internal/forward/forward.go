@@ -1,18 +1,35 @@
 // Package forward implements the deployment-level TCP port mappings that
-// expose loopback services through gotty's listen address (docs/feat/0009).
+// expose same-host services through gotty's listen address (docs/feat/0009).
 //
 // It is deliberately protocol-agnostic: bytes are copied in both directions
 // and every application-level semantic — SSH authentication, host keys,
-// sessions — belongs to the mapped service (usually sshd). The only
-// hostnames ever dialed are loopback ones, so the mapping cannot be turned
-// into a general-purpose TCP proxy.
+// sessions — belongs to the mapped service (usually sshd). The dial target is
+// fixed by deployment config (the server's listen address, not a
+// client-supplied host), so the mapping cannot be turned into a
+// general-purpose TCP proxy.
 package forward
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
-// LocalHost is the fixed target address of every mapping: the feature only
-// exposes services running on the same machine (docs/feat/0009 §3).
-const LocalHost = "127.0.0.1"
+// LoopbackHost is where a wildcard listen address forwards to: dialing
+// 0.0.0.0/:: is not meaningful or portable, so wildcards (and an empty
+// address) fall back to IPv4 loopback.
+const LoopbackHost = "127.0.0.1"
+
+// ResolveTargetHost maps the listen address to the address a mapping dials.
+// A concrete address is used verbatim: listen and target share the same host
+// (docs/feat/0009), so a service bound only to that interface is still
+// reachable. Wildcards fall back to LoopbackHost.
+func ResolveTargetHost(listenHost string) string {
+	switch strings.TrimSpace(listenHost) {
+	case "", "0.0.0.0", "::", "[::]":
+		return LoopbackHost
+	}
+	return listenHost
+}
 
 const (
 	minPort = 1
@@ -20,7 +37,8 @@ const (
 )
 
 // Spec is one requested mapping: listen on Spec.ListenPort of the server's
-// --address and forward to LocalHost:Spec.TargetPort.
+// --address and forward to the target host (same address, see
+// ResolveTargetHost) on Spec.TargetPort.
 type Spec struct {
 	ListenPort int `json:"listen_port"`
 	TargetPort int `json:"target_port"`

@@ -14,7 +14,7 @@ snapshots or GIF animations, Playwright-style.
 # Features
 
 - **Multiple sessions** — create, attach, detach and destroy terminal sessions via a REST API.
-- **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, edited from Settings; a plain L4 forward, not an SSH implementation.
+- **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, from its own top-bar dialog; a plain L4 forward, not an SSH implementation.
 - **Terminal capture** — `gotty capture` runs any command and returns its rendered result as text, styled JSON cells or HTML; no browser, no running server.
 - **Reconnection** — the process keeps running while the client is disconnected; a refresh (same id) resumes the same session.
 - **Modern frontend** — Vite + Vue 3 + xterm.js with WebGL rendering and an i18n UI (中文/English).
@@ -118,8 +118,8 @@ with a known id is idempotent / **resurrects** the recorded command
 (WS 1013). Tabs in the top bar can be **dragged to reorder** (order is
 persisted per device in `localStorage`); new sessions append at the end.
 
-**Port forwarding** (Settings → Port forwarding) maps an extra port on the
-server's listen address to a loopback port — for example `2222 → 22`, so
+**Port forwarding** (the top-bar icon) maps an extra port on the server's
+listen address to the same address's port — for example `2222 → 22`, so
 `ssh user@host -p 2222` reaches the machine's own sshd. It is plain TCP
 forwarding: SSH authentication and host keys stay in sshd. Saving applies
 immediately and persists to `~/.gotty/forwards.json`; deleting a row drops
@@ -263,10 +263,11 @@ Unknown keys are ignored.
 >
 > Port forwarding opens extra ports on the listen address: a mapping is
 > reachable exactly where the web page is reachable, and the forwarder has no
-> authentication of its own. Targets are always loopback. sshd sees mapped
-> connections as coming from the gotty process (usually `127.0.0.1`), so
-> source-IP logs and fail2ban lose the real client; newer OpenSSH
-> `PerSourcePenalties` needs `127.0.0.1` exempted (or disabled), otherwise one
+> authentication of its own. The target host is the same as the listen address
+> (wildcards fall back to loopback). sshd sees mapped connections as coming
+> from the gotty process (the listen address; `127.0.0.1` for a loopback
+> bind), so source-IP logs and fail2ban lose the real client; newer OpenSSH
+> `PerSourcePenalties` needs that address exempted (or disabled), otherwise one
 > client's failed logins can penalize everyone.
 
 # Deployment
