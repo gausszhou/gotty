@@ -28,6 +28,7 @@
 | [`feat-architecture.md`](design/feat-architecture.md) | 现代化重构设计(多会话 / REST / 二进制 WS / 前端现代化) | 已落地 |
 | [`capture-design.md`](design/capture-design.md) | capture 命令设计方案(M1–M4 里程碑) | M1–M3 已实现,M4 待实施 |
 | [`ws-multiplex.md`](design/ws-multiplex.md) | WebSocket 连接复用与二进制路由协议 | 已落地(见 0005 的 monitor 订阅) |
+| [`readonly-watch.md`](design/readonly-watch.md) | 只读观看:分享链接、`mode=viewer` 全保真通道(不抢占/不改尺寸) | 已实现 |
 
 ### 优化提案 — `docs/feat/`
 

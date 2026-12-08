@@ -114,9 +114,12 @@ export async function getSession(id: string): Promise<SessionInfo | null> {
 // 混用这两种失败会让一次服务重启变成不可恢复的终态:重连时把"问不到"
 // 当成"已消失",前端就切到"会话已销毁"弹窗(只剩关闭按钮,没有重连),
 // 而那个会话其实还在服务端跑着。
+//
+// gone 还带 reason,供只需要区分"链接无效"(404)与"已经结束"
+// (destroyed / exited)的调用方(观看页)使用。
 export type SessionProbe =
     | { kind: 'alive'; session: SessionInfo }
-    | { kind: 'gone' }
+    | { kind: 'gone'; reason: 'not-found' | 'destroyed' | 'exited' }
     | { kind: 'unreachable'; error: unknown };
 
 // probeSession 查询单个会话,保留失败原因而不是像 getSession 那样一律
@@ -125,10 +128,11 @@ export type SessionProbe =
 export async function probeSession(id: string): Promise<SessionProbe> {
     try {
         const session = await fetchJSON<SessionInfo>(`/api/sessions/${id}`);
-        if (session.state === 'destroyed' || session.exited) return { kind: 'gone' };
+        if (session.state === 'destroyed') return { kind: 'gone', reason: 'destroyed' };
+        if (session.exited) return { kind: 'gone', reason: 'exited' };
         return { kind: 'alive', session };
     } catch (err) {
-        if (err instanceof APIError && err.status === 404) return { kind: 'gone' };
+        if (err instanceof APIError && err.status === 404) return { kind: 'gone', reason: 'not-found' };
         return { kind: 'unreachable', error: err };
     }
 }

@@ -26,7 +26,7 @@
       <button class="tab-close" :title="t('tab.destroy')" @click.stop="destroy(item.session)">✕</button>
     </div>
 
-    <!-- 右侧:网络状态 + 端口映射 + 设置(主题/语言收纳在设置弹窗内) -->
+    <!-- 右侧:网络状态 + 分享 + 端口映射 + 设置(主题/语言收纳在设置弹窗内) -->
     <div class="tab-actions">
       <div
         v-if="latency != null"
@@ -36,6 +36,14 @@
       >
         {{ latency }}ms
       </div>
+      <button
+        v-if="activeSessionId"
+        class="icon-btn"
+        :title="t('share.open')"
+        @click="emit('share')"
+      >
+        <Share2 :size="15" />
+      </button>
       <button
         class="icon-btn"
         :title="t('forwards.open')"
@@ -56,7 +64,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { Settings, Network } from 'lucide-vue-next'
+import { Network, Settings, Share2 } from 'lucide-vue-next'
 import { destroySession, type SessionInfo } from '../utils/api'
 import { removeFromManifest, type ManifestEntry } from '../utils/manifest'
 import { loadTabOrder, saveTabOrder } from '../utils/tabOrder'
@@ -93,6 +101,8 @@ const emit = defineEmits<{
     (e: 'settings'): void
     // 请求打开端口映射弹窗(独立入口,由 App 统一管理)
     (e: 'forwards'): void
+    // 请求打开分享弹窗(只读观看链接,由 App 统一管理)
+    (e: 'share'): void
     // 清单/存活状态已改变,请求上层重新拉取
     (e: 'changed'): void
 }>()

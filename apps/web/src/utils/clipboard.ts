@@ -15,12 +15,13 @@ import { ClipboardAddon, type IClipboardProvider } from '@xterm/addon-clipboard'
 import { logger } from './logger'
 
 // copyText 复制到剪贴板:优先 Clipboard API(要求安全上下文/权限),
-// 失败回退 execCommand(非安全上下文如局域网 http 也可用)。
-async function copyText(text: string): Promise<void> {
+// 失败回退 execCommand(非安全上下文如局域网 http 也可用)。返回是否成功,
+// 供界面给出"已复制/复制失败"的反馈(分享弹窗用)。
+async function copyText(text: string): Promise<boolean> {
     try {
         if (navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(text)
-            return
+            return true
         }
     } catch (err) {
         logger.warn('clipboard', 'clipboard API copy failed, fallback: %s', err)
@@ -31,8 +32,19 @@ async function copyText(text: string): Promise<void> {
     ta.style.opacity = '0'
     document.body.appendChild(ta)
     ta.select()
-    document.execCommand('copy')
+    let ok = false
+    try {
+        ok = document.execCommand('copy')
+    } catch (err) {
+        logger.warn('clipboard', 'execCommand copy failed: %s', err)
+    }
     ta.remove()
+    return ok
+}
+
+// copyToClipboard 供界面(分享链接)使用,语义同 copyText。
+export function copyToClipboard(text: string): Promise<boolean> {
+    return copyText(text)
 }
 
 // readClipboard 读取剪贴板文本;不可用(非安全上下文/权限被拒)返回空串。
@@ -55,7 +67,7 @@ async function readClipboard(): Promise<string> {
 export function osc52ClipboardProvider(): IClipboardProvider {
     return {
         readText: (sel) => (sel === 'c' ? readClipboard() : Promise.resolve('')),
-        writeText: (sel, text) => (sel === 'c' ? copyText(text) : Promise.resolve()),
+        writeText: (sel, text) => (sel === 'c' ? copyText(text).then(() => undefined) : Promise.resolve()),
     }
 }
 
