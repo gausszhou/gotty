@@ -215,6 +215,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # or ~/.claude/skills/â€
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
     --reconnect             Enable reconnection [$GOTTY_RECONNECT]
     --reconnect-time int    Time to reconnect (default: 10) [$GOTTY_RECONNECT_TIME]
+    --background            Run detached in the background; logs go to --log-file
     --max-session int       Maximum number of concurrent sessions (default: 0 = unlimited) [$GOTTY_MAX_SESSION]
     --mirror                Keep a screen mirror per session for the agent API (screen/wait; default: true) [$GOTTY_MIRROR]
     --answer-queries        Answer terminal queries when no browser client is attached (default: true) [$GOTTY_ANSWER_QUERIES]
@@ -297,8 +298,10 @@ gotty` to inspect, `journalctl --user -u gotty.service -f` to follow logs,
 > (`run_count+1`).
 
 Binding GoTTY to `127.0.0.1` means only local processes can reach it â€” put a
-reverse proxy in front for remote access. The quick-and-dirty alternative
-(no supervision) is `nohup ./build/gotty serve ... >/dev/null 2>&1 &`.
+reverse proxy in front for remote access. The built-in quick alternative (no
+supervision) is `gotty serve --background`: it detaches from the terminal,
+writes stdout/stderr to `--log-file`, and prints the pid to stop later. The
+older `nohup ./build/gotty serve ... >/dev/null 2>&1 &` recipe still works.
 
 ## Reverse proxy with TLS (nginx)
 

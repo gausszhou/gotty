@@ -53,6 +53,7 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | `-p, --port` | 监听端口（默认 `9049`） |
 | `-a, --address` | 监听地址（默认 `127.0.0.1`，仅本机可访问；对外暴露请显式指定） |
 | `-w, --permit-write` | 允许浏览器向终端写输入（**默认 true**，谨慎） |
+| `--background` | 后台运行（脱离终端）；日志写入 `--log-file`，父进程打印 pid 后立即返回 |
 | `--reconnect` | 启用客户端断线重连（`--reconnect-time` 控制间隔, 默认 10） |
 | `--max-session` | 最大并发会话数（默认 0 = 不限） |
 | `--mirror` | 为每个会话保留屏幕镜像（agent 读屏；默认 true，关闭后 `screen`/`wait` 返回 503） |
@@ -228,12 +229,20 @@ gotty capture --format html --out screen.html -- sh -c 'printf "\033[31mRED\033[
 
 ## 后台运行
 
-仅想跨终端关闭存活：
+让 gotty 自己脱离终端并落盘日志：
 
 ```bash
-nohup ./build/gotty serve --log-file ~/.gotty/logs/gotty.log >/dev/null 2>&1 &
-disown
+gotty serve --background --log-file ~/.gotty/logs/gotty.log
+# GoTTY server started in background (pid 12345)
+# Logs: /home/you/.gotty/logs/gotty.log
+# Stop: kill 12345
 ```
+
+`--background` 重新 exec 自身并以新 session 运行（Windows 为 detached
+process）：stdin 指向 `/dev/null`，stdout/stderr 与日志一起写进
+`--log-file`（默认 `~/.gotty/logs/gotty.log`，按大小轮转）。父进程立即返回，
+启动失败（如端口占用）会在 300ms 内被识别并报错；停止用打印出的
+`kill <pid>`。也可以继续用 `nohup ... &`。
 
 崩溃自愈 + 开机自启用 systemd（用户级，免 root）。放入
 `~/.config/systemd/user/gotty.service`：
