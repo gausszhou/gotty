@@ -22,13 +22,13 @@ GoTTY 把程序跑在 PTY 里,`gotty` CLI 负责读屏、等文字、发按键/�
 ## 前置
 
 - `bash`、`jq`、`gotty` 在 PATH;Linux/macOS 直接跑,Windows 用 Git Bash 或 WSL。
-- 没装 gotty:下载与本 skill 同版本的 `v1.0.0` 原始二进制(换文件名即换平台):
+- 没装 gotty:下载与本 skill 同版本的 `v1.0.1` 原始二进制(换文件名即换平台):
 
   ```text
-  https://github.com/gausszhou/gotty/releases/download/v1.0.0/gotty-linux-amd64
-  https://github.com/gausszhou/gotty/releases/download/v1.0.0/gotty-linux-arm64
-  https://github.com/gausszhou/gotty/releases/download/v1.0.0/gotty-darwin-amd64
-  https://github.com/gausszhou/gotty/releases/download/v1.0.0/gotty-darwin-arm64
+  https://github.com/gausszhou/gotty/releases/download/v1.0.1/gotty-linux-amd64
+  https://github.com/gausszhou/gotty/releases/download/v1.0.1/gotty-linux-arm64
+  https://github.com/gausszhou/gotty/releases/download/v1.0.1/gotty-darwin-amd64
+  https://github.com/gausszhou/gotty/releases/download/v1.0.1/gotty-darwin-arm64
   ```
 
   同一 release 里有 `sha256sums.txt` 可校验;`chmod +x` 后放进 PATH。
