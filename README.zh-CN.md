@@ -12,6 +12,7 @@ GoTTY 是一个命令行工具,把你的 CLI 工具跑在**浏览器托管的终
 # 特性
 
 - **多会话** — 通过 REST API 创建/附着/分离/销毁终端会话。
+- **端口映射** — 在同一监听地址的另一个端口上暴露本机服务(例如 22 端口的 sshd),由顶部栏独立弹窗维护;纯 L4 转发,不是 SSH 实现。
 - **终端捕获** — `gotty capture` 执行任意命令并返回渲染结果(text / styled JSON cells / HTML);无需浏览器、无需运行中的服务。
 - **断线重连** — 客户端断开后进程继续运行;刷新页面(同 id)即恢复同一会话。
 - **现代化前端** — Vite + Vue 3 + xterm.js WebGL 渲染,界面语言跟随浏览器(中文/English)并可手动切换。
@@ -100,6 +101,10 @@ gotty serve top
 按钮)即可创建运行该命令的会话并附着。不带命令启动时,默认会话命令为
 登录 shell(`$SHELL`)。
 
+`--address` 还接受三个关键字:`localhost`(IPv4 回环)、`lan`(本机非回环
+主地址,启动时解析)、`all`(所有网卡)。端口映射使用解析后的同一地址:
+`--address lan` 时页面与映射都落在局域网 IP 上。
+
 会话 id 由**客户端生成**(16 位 base36)并保存在设备本地的清单
 (`localStorage`)里;服务端只按 id 保存记录,**不提供全局会话列表**。
 刷新页面**不会自动创建会话**——只重开最近的存活会话,否则停在创建
@@ -107,6 +112,12 @@ gotty serve top
 `run_count+1`);同 id 重新附着会抢占旧客户端(WS 1013)。
 顶部页签栏支持**拖拽排序**(顺序按设备持久化在 `localStorage`),
 新会话自动追加在末尾。
+
+**端口映射**(顶部栏图标)在服务的监听地址上多开一个端口,转发到同一
+地址上的端口——例如 `2222 → 22`,于是 `ssh 用户名@主机 -p 2222` 直达
+本机 sshd。它只是 TCP 转发:SSH 认证与主机密钥仍由 sshd 负责。保存后
+立即生效并持久化到 `~/.gotty/forwards.json`;删除一行会断开该端口上的
+连接。
 
 ## `gotty capture` — 端到端终端测试
 
@@ -163,7 +174,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
 # 选项
 
 ```
--a, --address string        IP address to listen (default: "127.0.0.1") [$GOTTY_ADDRESS]
+-a, --address string        Listen address: IP/hostname, or localhost / lan / all (default: "127.0.0.1") [$GOTTY_ADDRESS]
 -p, --port string           Port number to listen (default: "9049") [$GOTTY_PORT]
 -w, --permit-write          Permit clients to write to the TTY (default: true — BE CAREFUL) [$GOTTY_PERMIT_WRITE]
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
@@ -180,6 +191,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
     --timeout int           Idle timeout seconds for destroying unattached sessions (default: 900, 0 = disabled) [$GOTTY_TIMEOUT]
     --session-file string   File path to persist session records (default: "~/.gotty/sessions.json", empty = disabled) [$GOTTY_SESSION_FILE]
     --title-file string     File path to persist the page title (default: "~/.gotty/title.json", empty = memory only) [$GOTTY_TITLE_FILE]
+    --forwards-file string  File path to persist port forwards (default: "~/.gotty/forwards.json", empty = memory only) [$GOTTY_FORWARDS_FILE]
     --width int             Static width of the screen, 0(default) means dynamically resize [$GOTTY_WIDTH]
     --height int            Static height of the screen, 0(default) means dynamically resize [$GOTTY_HEIGHT]
     --ws-origin string      A regular expression that matches origin URLs to be accepted by WebSocket [$GOTTY_WS_ORIGIN]
@@ -204,6 +216,12 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
 > `--permit-write` 默认为 **true**:默认任何能打开页面的人都可以向你的
 > 会话键入内容。只读部署请 `--permit-write=false`,并用 TLS(`-t`)和/或
 > 反向代理保护端口。未启用 TLS 时流量不加密。
+>
+> 端口映射会在监听地址上多开端口:Web 页面能到达的地方,映射就能到达;
+> 转发层自身没有认证,目标地址与监听地址相同(通配回退回环)。sshd 看到的
+> 连接都来自 gotty 进程(即监听地址;回环部署才是 `127.0.0.1`),因此基于
+> 源 IP 的日志与 fail2ban 会失真;新版 OpenSSH 的 `PerSourcePenalties`
+> 需要把该地址加入豁免(或关闭),否则一个客户端的失败登录可能连累所有人。
 
 # 部署
 
@@ -336,6 +354,8 @@ POST   /api/sessions/:id/wait      block until the screen matches: {"regex": "..
 POST   /api/sessions/:id/keys      inject input bytes into the PTY: {"input": "ls -la\r", "encoding": "text" | "base64"}
 GET    /api/title                  deployment page title (browser tab; "" = unset)
 PUT    /api/title                  set the page title {"title": "..."}
+GET    /api/forwards               port mappings with status (active/error/connections)
+PUT    /api/forwards               replace the mapping list {"forwards": [{"listen_port": 2222, "target_port": 22}]}
 ```
 
 `POST /api/sessions` 接受可选的客户端 id(16 位 base36):存活的 id 返回
