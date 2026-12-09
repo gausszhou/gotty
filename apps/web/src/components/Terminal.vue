@@ -227,12 +227,18 @@ async function fitToGeometry(cols: number, rows: number) {
   if (!term || cols <= 0 || rows <= 0) return
   if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows)
 
+  // 观看页没有经过 fit(),--term-cell-w 还是 1ch;先按当前字号量一次并写回,
+  // 让 .watch-terminal 的半格内边距与源页面 .terminal-pane 取到同一个值。
+  publishCellWidth()
+
   const seq = ++fitGeometrySeq
   const host = terminalEl.value
   const screen = host?.querySelector('.xterm-screen') as HTMLElement | null
   if (!host || !screen) return
-  const availW = host.clientWidth - 8
-  const availH = host.clientHeight - 8
+  // 不再额外留 8px:观看页的边距由 .watch-terminal 负责,且必须与源页面
+  // 的内容盒一致,否则网格会被这 8px 挤到下一档字号。
+  const availW = host.clientWidth
+  const availH = host.clientHeight
   if (availW <= 0 || availH <= 0) return
 
   let size = Number.parseFloat(cssVar('--term-font-size', String(FONT_SIZE_FALLBACK)))

@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 34px;
+    height: var(--bar-h);
     padding: 0 12px;
     background: var(--bg-tabbar, #252526);
     border-bottom: 1px solid var(--border, #3c3c3c);
@@ -374,7 +374,11 @@ onBeforeUnmount(() => {
 
 .watch-terminal {
     position: absolute;
-    inset: 8px;
+    /* 与源页面 .terminal-pane 的内容盒完全一致:四边都是半个字符格,
+       右边 0(见 TerminalPane.vue 的说明)。这样同一会话在观看页里的
+       网格起点与可用尺寸都与源页相同 —— 盒子不再小 8px,也就不会仅仅
+       因为盒子略小就触发降字号,同一窗口尺寸下两页的字符格完全一致。 */
+    inset: calc(var(--term-cell-w) / 2) 0 calc(var(--term-cell-w) / 2) calc(var(--term-cell-w) / 2);
     overflow: hidden;
 }
 
