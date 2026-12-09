@@ -153,6 +153,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	appOptions.DefaultCommand = defaultCommand
 	appOptions.DefaultArgs = defaultArgs
 
+	// Port mappings (docs/feat/0009) are a deployment setting edited from the
+	// page, never a CLI flag. Embedded servers (capture) leave this off so
+	// they never read the operator's file or open listeners.
+	appOptions.EnableForwards = true
+
 	var store session.Store = session.NewMemoryStore()
 	if appOptions.SessionFile != "" {
 		storePath := utils.Expand(appOptions.SessionFile)

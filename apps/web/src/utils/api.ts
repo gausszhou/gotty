@@ -14,6 +14,26 @@ export interface SessionInfo {
     created_at: string;
 }
 
+// Port forwarding (docs/feat/0009): deployment-level TCP mappings edited
+// from the settings dialog. Listen/target hosts are fixed server-side; the
+// UI only edits the two ports per row.
+export interface ForwardSpec {
+    listen_port: number;
+    target_port: number;
+}
+
+export interface ForwardStatus extends ForwardSpec {
+    active: boolean;
+    error?: string;
+    connections: number;
+}
+
+export interface ForwardsInfo {
+    listen_address: string;
+    target_address: string;
+    forwards: ForwardStatus[];
+}
+
 export class APIError extends Error {
     status: number;
 
@@ -141,4 +161,19 @@ export async function setPageTitle(title: string): Promise<string> {
         body: JSON.stringify({ title }),
     });
     return data.title || '';
+}
+
+// getForwards 读取端口映射列表与运行状态(设置弹窗打开时拉取一次)。
+export async function getForwards(): Promise<ForwardsInfo> {
+    return fetchJSON<ForwardsInfo>('/api/forwards');
+}
+
+// setForwards 整体替换映射列表:校验错误由服务端 400 拒绝;绑定失败的行
+// 仍会保存,响应里 active=false 并带原因。
+export async function setForwards(forwards: ForwardSpec[]): Promise<ForwardsInfo> {
+    return fetchJSON<ForwardsInfo>('/api/forwards', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forwards }),
+    });
 }

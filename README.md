@@ -14,6 +14,7 @@ snapshots or GIF animations, Playwright-style.
 # Features
 
 - **Multiple sessions** — create, attach, detach and destroy terminal sessions via a REST API.
+- **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, from its own top-bar dialog; a plain L4 forward, not an SSH implementation.
 - **Terminal capture** — `gotty capture` runs any command and returns its rendered result as text, styled JSON cells or HTML; no browser, no running server.
 - **Reconnection** — the process keeps running while the client is disconnected; a refresh (same id) resumes the same session.
 - **Modern frontend** — Vite + Vue 3 + xterm.js with WebGL rendering and an i18n UI (中文/English).
@@ -108,6 +109,11 @@ Open `http://localhost:9049` and click the create card (or **＋** in the tab
 bar) to create a session running the command and attach to it. Without a
 command, the default session command is the login shell (`$SHELL`).
 
+`--address` also accepts three keywords: `localhost` (IPv4 loopback),
+`lan` (this host's primary non-loopback address, resolved at startup) and
+`all` (every interface). Port forwarding uses the same resolved address, so
+`--address lan` exposes both the page and its mappings on the LAN IP.
+
 Session ids are generated **by the client** (16 base36 chars) and kept in a
 per-device list in `localStorage`; the server stores records by id only and
 never exposes a global list. Reloading the page never creates a session —
@@ -116,6 +122,13 @@ with a known id is idempotent / **resurrects** the recorded command
 (`run_count+1`); re-attaching the same id preempts the old client
 (WS 1013). Tabs in the top bar can be **dragged to reorder** (order is
 persisted per device in `localStorage`); new sessions append at the end.
+
+**Port forwarding** (the top-bar icon) maps an extra port on the server's
+listen address to the same address's port — for example `2222 → 22`, so
+`ssh user@host -p 2222` reaches the machine's own sshd. It is plain TCP
+forwarding: SSH authentication and host keys stay in sshd. Saving applies
+immediately and persists to `~/.gotty/forwards.json`; deleting a row drops
+the connections on that port.
 
 ## `gotty capture` — end-to-end terminal testing
 
@@ -209,7 +222,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # or ~/.claude/skills/�
 # Options
 
 ```
--a, --address string        IP address to listen (default: "127.0.0.1") [$GOTTY_ADDRESS]
+-a, --address string        Listen address: IP/hostname, or localhost / lan / all (default: "127.0.0.1") [$GOTTY_ADDRESS]
 -p, --port string           Port number to listen (default: "9049") [$GOTTY_PORT]
 -w, --permit-write          Permit clients to write to the TTY (default: true — BE CAREFUL) [$GOTTY_PERMIT_WRITE]
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
@@ -225,6 +238,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # or ~/.claude/skills/�
     --timeout int           Idle timeout seconds for destroying unattached sessions (default: 900, 0 = disabled) [$GOTTY_TIMEOUT]
     --session-file string   File path to persist session records (default: "~/.gotty/sessions.json", empty = disabled) [$GOTTY_SESSION_FILE]
     --title-file string     File path to persist the page title (default: "~/.gotty/title.json", empty = memory only) [$GOTTY_TITLE_FILE]
+    --forwards-file string  File path to persist port forwards (default: "~/.gotty/forwards.json", empty = memory only) [$GOTTY_FORWARDS_FILE]
     --width int             Static width of the screen, 0(default) means dynamically resize [$GOTTY_WIDTH]
     --height int            Static height of the screen, 0(default) means dynamically resize [$GOTTY_HEIGHT]
     --ws-origin string      A regular expression that matches origin URLs to be accepted by WebSocket [$GOTTY_WS_ORIGIN]
@@ -251,6 +265,15 @@ Unknown keys are ignored.
 > page can type into your sessions. Make sessions read-only with
 > `--permit-write=false`, and protect the port with TLS (`-t`) and/or a
 > reverse proxy. Traffic is unencrypted unless TLS is enabled.
+>
+> Port forwarding opens extra ports on the listen address: a mapping is
+> reachable exactly where the web page is reachable, and the forwarder has no
+> authentication of its own. The target host is the same as the listen address
+> (wildcards fall back to loopback). sshd sees mapped connections as coming
+> from the gotty process (the listen address; `127.0.0.1` for a loopback
+> bind), so source-IP logs and fail2ban lose the real client; newer OpenSSH
+> `PerSourcePenalties` needs that address exempted (or disabled), otherwise one
+> client's failed logins can penalize everyone.
 
 # Deployment
 
@@ -394,6 +417,8 @@ POST   /api/sessions/:id/wait      block until the screen matches: {"regex": "..
 POST   /api/sessions/:id/keys      inject input bytes into the PTY: {"input": "ls -la\r", "encoding": "text" | "base64"}
 GET    /api/title                  deployment page title (browser tab; "" = unset)
 PUT    /api/title                  set the page title {"title": "..."}
+GET    /api/forwards               port mappings with status (active/error/connections)
+PUT    /api/forwards               replace the mapping list {"forwards": [{"listen_port": 2222, "target_port": 22}]}
 ```
 
 `POST /api/sessions` accepts an optional client-chosen `id` (16 base36):

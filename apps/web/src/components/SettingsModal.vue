@@ -171,6 +171,7 @@ async function saveTitle() {
         savingTitle.value = false
     }
 }
+
 </script>
 
 <style scoped>
@@ -336,4 +337,5 @@ async function saveTitle() {
 .title-err {
     color: var(--net-bad);
 }
+
 </style>

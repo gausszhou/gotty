@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"sync"
 	noesctmpl "text/template"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/NYTimes/gziphandler"
 	"github.com/coder/websocket"
 
+	"github.com/gausszhou/gotty/internal/forward"
 	"github.com/gausszhou/gotty/internal/session"
 	"github.com/gausszhou/gotty/internal/utils"
 )
@@ -28,6 +30,14 @@ type Server struct {
 
 	titleTemplate *noesctmpl.Template
 	titleStore    *TitleStore
+
+	// forwards owns the deployment-level port mappings (docs/feat/0009);
+	// nil when the subsystem is disabled (embedded capture servers).
+	forwards *forward.Manager
+
+	// listenAddress is options.Address with the localhost/lan/all keywords
+	// resolved (docs/feat/0009 §3); the API reports this concrete value.
+	listenAddress string
 
 	wsOriginMatcher *regexp.Regexp
 
@@ -63,11 +73,39 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		originMatcher = matcher
 	}
 
+	// Port mappings are validated up front so a malformed file fails startup
+	// before any listener (HTTP or forward) is opened. Bind failures are
+	// handled later, per entry, by Manager.Start.
+	listenAddress, err := resolveListenAddress(options.Address)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve listen address `%s`: %w", options.Address, err)
+	}
+	var forwards *forward.Manager
+	if options.EnableForwards {
+		webPort := 0
+		if p, err := strconv.Atoi(options.Port); err == nil && p > 0 {
+			webPort = p
+		}
+		store := forward.NewStore(options.ForwardsFile)
+		specs, err := store.Load()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load port forwards: %w", err)
+		}
+		if err := forward.Validate(specs, webPort); err != nil {
+			return nil, fmt.Errorf("invalid port forwards: %w", err)
+		}
+		// Listen and dial share the same host: a service bound only to
+		// --address must still be reachable. Wildcards fall back to loopback.
+		forwards = forward.NewManager(listenAddress, forward.ResolveTargetHost(listenAddress), webPort, store, specs)
+	}
+
 	return &Server{
 		manager:         manager,
 		options:         options,
 		titleTemplate:   titleTemplate,
 		titleStore:      NewTitleStore(options.TitleFile),
+		forwards:        forwards,
+		listenAddress:   listenAddress,
 		wsOriginMatcher: originMatcher,
 		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
@@ -83,6 +121,14 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	}
 
 	server.manager.Start(ctx)
+
+	// Port mappings bind before the HTTP listener: the log then reports a
+	// complete picture, and an HTTP bind failure still tears them down via
+	// the deferred Close.
+	if server.forwards != nil {
+		server.forwards.Start()
+		defer server.forwards.Close()
+	}
 
 	srv := &http.Server{
 		Handler: server.setupHandlers(),
@@ -103,7 +149,10 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 		log.Printf("Port number configured to `0`, choosing a random port")
 	}
 
-	hostPort := net.JoinHostPort(server.options.Address, server.options.Port)
+	if server.listenAddress != server.options.Address {
+		log.Printf("Address `%s` resolved to %s", server.options.Address, server.listenAddress)
+	}
+	hostPort := net.JoinHostPort(server.listenAddress, server.options.Port)
 	listener, err := net.Listen("tcp", hostPort)
 	if err != nil {
 		return fmt.Errorf("failed to listen at `%s`: %w", hostPort, err)
@@ -115,7 +164,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	}
 	host, port, _ := net.SplitHostPort(listener.Addr().String())
 	log.Printf("HTTP server is listening at: %s", scheme+"://"+host+":"+port)
-	if server.options.Address == "0.0.0.0" {
+	if server.listenAddress == "0.0.0.0" {
 		for _, address := range listAddresses() {
 			log.Printf("Alternative URL: %s", scheme+"://"+address+":"+port)
 		}
@@ -138,10 +187,15 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	}()
 
 	// Graceful shutdown: drain request handlers, then force-close
-	// hijacked WebSocket connections so that attach loops unwind.
+	// hijacked WebSocket connections so that attach loops unwind. Port
+	// forwards are dropped first: they carry long-lived connections that
+	// have nothing to drain (an SSH session lives in sshd, not here).
 	go func() {
 		select {
 		case <-opts.gracefullCtx.Done():
+			if server.forwards != nil {
+				server.forwards.Close()
+			}
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = srv.Shutdown(shutdownCtx)
 			cancel()
@@ -152,6 +206,9 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 			})
 			server.wsWG.Wait()
 		case <-ctx.Done():
+			if server.forwards != nil {
+				server.forwards.Close()
+			}
 			_ = srv.Close()
 		}
 	}()
@@ -184,6 +241,8 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 //	POST /api/sessions/{id}/signal
 //	GET  /api/title                 deployment-wide page title (browser tab)
 //	PUT  /api/title                 save the page title {"title": "..."}
+//	GET  /api/forwards              port mappings + runtime status
+//	PUT  /api/forwards              replace the mapping list (settings dialog)
 //	GET  /ws                        WebSocket(单连接多路复用;?mode=mirror 为只读监视通道)
 //
 // 注意:会话列表不再由服务端提供(客户端 localStorage 清单是列表来源),
@@ -223,6 +282,10 @@ func (server *Server) setupHandlers() http.Handler {
 	// REST API — deployment-wide page title
 	apiMux.HandleFunc("GET /api/title", server.handleGetTitle)
 	apiMux.HandleFunc("PUT /api/title", server.handlePutTitle)
+
+	// REST API — deployment-level port mappings (docs/feat/0009)
+	apiMux.HandleFunc("GET /api/forwards", server.handleGetForwards)
+	apiMux.HandleFunc("PUT /api/forwards", server.handlePutForwards)
 
 	// Site — vite build 产物(仅根路径;未知路径 404)
 	apiMux.HandleFunc("GET /{$}", server.handleIndex)
