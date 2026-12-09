@@ -42,7 +42,13 @@ func setupLogFile(path string, maxSizeMiB, maxBackups int) error {
 		return fmt.Errorf("failed to open log file `%s`: %w", logPath, err)
 	}
 
-	log.SetOutput(io.MultiWriter(os.Stderr, writer))
+	// 后台子进程的 stdout/stderr 已被父进程重定向到同一个日志文件:
+	// 若这里再走 MultiWriter(os.Stderr, writer),每行日志会写两遍。
+	if isBackgroundChild() {
+		log.SetOutput(writer)
+	} else {
+		log.SetOutput(io.MultiWriter(os.Stderr, writer))
+	}
 	log.Printf("Server log file: %s", logPath)
 	if maxSizeMiB > 0 && maxBackups > 0 {
 		log.Printf("Server log rotates at %d MiB, keeping %d rotated files", maxSizeMiB, maxBackups)
@@ -94,6 +100,13 @@ func buildServeCmd() *cobra.Command {
 		panic(err)
 	}
 
+	// --background is a process-level switch, not a server option: it decides
+	// whether runServe re-executes goTTY detached or runs the server in place.
+	// Keeping it out of Options also keeps it out of --config and GOTTY_* env
+	// expansion, where persisting "always detach" would surprise anyone.
+	serveCmd.Flags().Bool("background", false,
+		"Run detached in the background; logs go to --log-file (default: ~/.gotty/logs/gotty.log)")
+
 	return serveCmd
 }
 
@@ -123,6 +136,17 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 
 	config.ApplyFlags(cmd, mappings, appOptions, terminalOptions)
+
+	// --background: re-exec the binary detached and return. The child repeats
+	// this function with backgroundChildEnv set, so it falls through and runs
+	// the server normally.
+	background, err := cmd.Flags().GetBool("background")
+	if err != nil {
+		return err
+	}
+	if background && !isBackgroundChild() {
+		return startBackground(cmd)
+	}
 
 	// 服务端日志落盘(默认 ~/.gotty/logs/gotty.log,文件 + 控制台双写,
 	// 按大小轮转)

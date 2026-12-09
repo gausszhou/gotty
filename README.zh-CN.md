@@ -180,6 +180,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # 或 ~/.claude/skills/�
     --title-format string   Title format of browser window (default: "GoTTY - {{ .command }}@{{ .hostname }}") [$GOTTY_TITLE_FORMAT]
     --reconnect             Enable reconnection [$GOTTY_RECONNECT]
     --reconnect-time int    Time to reconnect (default: 10) [$GOTTY_RECONNECT_TIME]
+    --background            Run detached in the background; logs go to --log-file
     --max-session int       Maximum number of concurrent sessions (default: 0 = unlimited) [$GOTTY_MAX_SESSION]
     --mirror                Keep a screen mirror per session for the agent API (screen/wait; default: true) [$GOTTY_MIRROR]
     --answer-queries        Answer terminal queries when no browser client is attached (default: true) [$GOTTY_ANSWER_QUERIES]
@@ -265,8 +266,9 @@ gotty` 查看状态、`journalctl --user -u gotty.service -f` 跟踪日志、
 > (`run_count+1`)。
 
 把 GoTTY 绑到 `127.0.0.1` 意味着只有本机进程能访问——对外访问请在前面
-加反向代理。不想要守护的临时做法是
-`nohup ./build/gotty serve ... >/dev/null 2>&1 &`。
+加反向代理。不想要守护的临时做法是内置的 `gotty serve --background`:它脱离
+终端、把 stdout/stderr 写进 `--log-file`,并打印 pid 方便之后停止;
+`nohup ./build/gotty serve ... >/dev/null 2>&1 &` 的老办法仍然可用。
 
 ## 反向代理 + TLS(nginx)
 
