@@ -42,6 +42,9 @@
     --error: #f85149;           /* errorForeground */
     --warning: #cca700;         /* editorWarning.foreground */
     --overlay: rgba(0, 0, 0, 0.55);
+    /* 右侧抽屉的遮罩:比居中弹窗浅。抽屉的收益是"终端还看得见",
+       55% 黑会把终端压成不可读的灰块;32% 仍能表达"背景不可交互"。 */
+    --overlay-side: rgba(0, 0, 0, 0.32);
     --shadow-overlay: 0 2px 8px #0000005c; /* widget.shadow(黑 36%,alpha 在后) */
     --selection-bg: #264f78;    /* editor.selectionBackground */
     /* ── 产品自有语义(借用上面的色) ── */
@@ -132,6 +135,7 @@
     --error: #f85149;
     --warning: #bf8803;
     --overlay: rgba(0, 0, 0, 0.25);
+    --overlay-side: rgba(0, 0, 0, 0.16);
     --shadow-overlay: 0 2px 8px #00000029; /* widget.shadow(黑 16%) */
     --selection-bg: #add6ff;
     --dot-running: #107c10;
@@ -168,6 +172,74 @@ html, body {
     padding: 0;
     margin: 0;
     overflow: hidden;
+}
+
+/* ── 抽屉底部动作条与按钮(端口映射 / 设置共用)──
+   两个抽屉的"取消/确定"必须同高同序,样式放全局,组件里只写布局以外的差异。 */
+.drawer-footer {
+    display: flex;
+    align-items: center;
+    /* 动作按钮始终贴右;左侧若放状态文字(端口映射)由 flex:1 顶开 */
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border-dialog);
+}
+
+.primary-btn,
+.secondary-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    border-radius: var(--radius-md);
+    font-family: inherit;
+    font-size: var(--font-size-sm);
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+        background-color var(--transition-fast) linear,
+        color var(--transition-fast) linear;
+}
+
+.primary-btn {
+    padding: 0 10px;
+    background: var(--accent);
+    border: none;
+    color: var(--fg-on-accent);
+}
+
+.primary-btn:hover {
+    background: var(--accent-hover);
+}
+
+.primary-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.primary-btn:disabled:hover {
+    background: var(--accent);
+}
+
+.secondary-btn {
+    padding: 0 12px;
+    background: none;
+    border: 1px solid var(--border-btn);
+    color: var(--fg-2);
+}
+
+.secondary-btn:hover {
+    background: var(--hover-toolbar);
+    color: var(--fg-bright);
+}
+
+.primary-btn:focus-visible,
+.secondary-btn:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
 }
 
 /* ── 文本选中:editor.selectionBackground(终端内的选中由 xterm 自己画) ── */

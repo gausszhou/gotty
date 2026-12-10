@@ -24,9 +24,10 @@
       @close="shareOpen = false"
     />
 
-    <!-- 设置弹窗(收纳主题 + 语言 + 页面标题) -->
-    <SettingsModal
-      :open="settingsOpen"
+    <!-- 设置抽屉(收纳主题 + 语言 + 页面标题)。抽屉在挂载时拉标题草稿、
+         卸载时丢弃,所以用 v-if 而不是传 open。 -->
+    <SettingsDrawer
+      v-if="settingsOpen"
       :theme="themePref"
       :lang="langPref"
       @close="settingsOpen = false"
@@ -35,9 +36,10 @@
       @title-saved="onPageTitleSaved"
     />
 
-    <!-- 端口映射弹窗(独立入口:顶部栏 Network 图标) -->
-    <PortForwardingModal
-      :open="forwardsOpen"
+    <!-- 端口映射抽屉(独立入口:顶部栏 Network 图标)。抽屉在挂载时拉数据、
+         卸载时丢弃草稿,所以这里用 v-if 控制,而不是传 open。 -->
+    <PortForwardingDrawer
+      v-if="forwardsOpen"
       @close="forwardsOpen = false"
     />
 
@@ -76,8 +78,8 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import TabBar from './components/TabBar.vue'
 import TerminalPane from './components/TerminalPane.vue'
-import SettingsModal from './components/SettingsModal.vue'
-import PortForwardingModal from './components/PortForwardingModal.vue'
+import SettingsDrawer from './components/SettingsDrawer.vue'
+import PortForwardingDrawer from './components/PortForwardingDrawer.vue'
 import ShareModal from './components/ShareModal.vue'
 import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
@@ -248,7 +250,6 @@ function activateMostRecent() {
     activeSession.value = candidate
         ? openedViews.value.find((v) => v.id === candidate) ?? null
         : null
-    resetLatency()
     if (activeSession.value) {
         // 接管者成为最近使用:连续关/退页签时,下一次仍按"刚看过谁"选。
         markRecent(activeSession.value.id)
@@ -264,15 +265,21 @@ function openSession(detail: { session: SessionInfo; title: string }) {
     openView(s)
     activeSession.value = s
     markRecent(s.id)
-    resetLatency()
     touchManifest(s.id) // 更新 lastSeen:boot 按最近打开恢复
 }
 
-// 延迟只展示当前激活会话的实测值,其他视图的测量忽略
+// onLatency 汇总各视图上报的 RTT。
+//
+// RTT 是**连接级**指标:页面只有一条多路复用 WebSocket,Multiplexer 每次
+// Pong 都把同一个值广播给所有通道。所以"当前页签的延迟"其实等于"这条连接
+// 的延迟",任何视图测到的都算数——不能像以前那样只收激活视图的:那样每次
+// 切页签都要丢掉旧值、等下一个 5s 心跳,顶栏的 ms 就会消失几秒。
+//
+// null 只由当前视图上报时才采纳(会话退出/连接断开),后台页签的会话结束
+// 不该把仍然有效的连接 RTT 抹掉。
 function onLatency(viewId: string, ms: number | null) {
-    if (activeSession.value?.id !== viewId) return
     if (ms === null) {
-        resetLatency()
+        if (activeSession.value?.id === viewId) resetLatency()
         return
     }
     latency.value = ms
