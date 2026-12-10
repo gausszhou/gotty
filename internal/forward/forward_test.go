@@ -1,6 +1,7 @@
 package forward
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -95,6 +96,9 @@ func TestValidate(t *testing.T) {
 		{"duplicate", []Spec{{ListenPort: 2222, TargetPort: 22}, {ListenPort: 2222, TargetPort: 80}}, 9049, "duplicate listen_port 2222"},
 		{"web port", []Spec{{ListenPort: 9049, TargetPort: 22}}, 9049, "is the web server port"},
 		{"web port unknown", []Spec{{ListenPort: 9049, TargetPort: 22}}, 0, ""},
+		{"named", []Spec{{Name: "SSH", ListenPort: 2222, TargetPort: 22}}, 9049, ""},
+		{"name too long", []Spec{{Name: strings.Repeat("x", MaxNameRunes+1), ListenPort: 2222, TargetPort: 22}}, 9049, "longer than 64"},
+		{"name newline", []Spec{{Name: "a\nb", ListenPort: 2222, TargetPort: 22}}, 9049, "line breaks"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +125,7 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("load missing: specs=%v err=%v", specs, err)
 	}
 
-	want := []Spec{{ListenPort: 2222, TargetPort: 22}, {ListenPort: 8080, TargetPort: 80}}
+	want := []Spec{{Name: "SSH", ListenPort: 2222, TargetPort: 22}, {ListenPort: 8080, TargetPort: 80}}
 	if err := store.Save(want); err != nil {
 		t.Fatalf("save: %s", err)
 	}
@@ -154,6 +158,91 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if specs, err := store.Load(); err != nil || specs != nil {
 		t.Fatalf("empty file: specs=%v err=%v", specs, err)
+	}
+}
+
+// TestRenameKeepsConnections guards the routing-only comparison in Replace:
+// editing a label must not rebind the listener, because that would drop live
+// sessions (an SSH login through the mapping) for a cosmetic change.
+func TestRenameKeepsConnections(t *testing.T) {
+	targetPort := startEcho(t)
+	listenPort := freePort(t)
+	store := NewStore(filepath.Join(t.TempDir(), "forwards.json"))
+	spec := Spec{Name: "old", ListenPort: listenPort, TargetPort: targetPort}
+
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, store, []Spec{spec})
+	t.Cleanup(m.Close)
+	if statuses := m.Start(); len(statuses) != 1 || !statuses[0].Active {
+		t.Fatalf("start statuses = %+v", statuses)
+	}
+
+	conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(listenPort)))
+	if err != nil {
+		t.Fatalf("dial mapped port: %s", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %s", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		t.Fatalf("read: %s", err)
+	}
+
+	renamed := spec
+	renamed.Name = "new"
+	statuses, err := m.Replace([]Spec{renamed})
+	if err != nil {
+		t.Fatalf("replace renamed: %s", err)
+	}
+	if len(statuses) != 1 || statuses[0].Name != "new" || !statuses[0].Active {
+		t.Fatalf("statuses after rename = %+v", statuses)
+	}
+
+	// The pre-rename connection is still forwarded.
+	if _, err := conn.Write([]byte("pong")); err != nil {
+		t.Fatalf("write after rename: %s", err)
+	}
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "pong" {
+		t.Fatalf("echo after rename = %q, err=%v", buf, err)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	targetPort := startEcho(t)
+	listenPort := freePort(t)
+	store := NewStore("")
+	spec := Spec{Name: "echo", ListenPort: listenPort, TargetPort: targetPort}
+
+	m := NewManager("127.0.0.1", "127.0.0.1", 0, store, []Spec{spec})
+	t.Cleanup(m.Close)
+	if statuses := m.Start(); len(statuses) != 1 || !statuses[0].Active {
+		t.Fatalf("start statuses = %+v", statuses)
+	}
+
+	result, err := m.Probe(listenPort)
+	if err != nil {
+		t.Fatalf("probe live target: %s", err)
+	}
+	if want := net.JoinHostPort("127.0.0.1", strconv.Itoa(targetPort)); result.Target != want {
+		t.Fatalf("probe target = %q, want %q", result.Target, want)
+	}
+	if result.Latency <= 0 {
+		t.Fatalf("probe latency = %s, want > 0", result.Latency)
+	}
+
+	// A closed target port is reported, not swallowed.
+	deadPort := freePort(t)
+	if _, err := m.Replace([]Spec{{ListenPort: listenPort, TargetPort: deadPort}}); err != nil {
+		t.Fatalf("replace dead target: %s", err)
+	}
+	if _, err := m.Probe(listenPort); err == nil {
+		t.Fatal("probe of closed target returned no error")
+	}
+
+	// Unknown mappings are distinguishable from dial failures.
+	if _, err := m.Probe(freePort(t)); !errors.Is(err, ErrNoMapping) {
+		t.Fatalf("probe unknown port error = %v, want ErrNoMapping", err)
 	}
 }
 

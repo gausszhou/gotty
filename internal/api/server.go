@@ -243,6 +243,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 //	PUT  /api/title                 save the page title {"title": "..."}
 //	GET  /api/forwards              port mappings + runtime status
 //	PUT  /api/forwards              replace the mapping list (settings dialog)
+//	POST /api/forwards/test         dial one mapping's target (table "test")
 //	GET  /ws                        WebSocket(单连接多路复用;?mode=mirror 为只读监视通道)
 //
 // 注意:会话列表不再由服务端提供(客户端 localStorage 清单是列表来源),
@@ -286,6 +287,7 @@ func (server *Server) setupHandlers() http.Handler {
 	// REST API — deployment-level port mappings (docs/feat/0009)
 	apiMux.HandleFunc("GET /api/forwards", server.handleGetForwards)
 	apiMux.HandleFunc("PUT /api/forwards", server.handlePutForwards)
+	apiMux.HandleFunc("POST /api/forwards/test", server.handleTestForward)
 
 	// Site — vite build 产物(仅根路径;未知路径 404)
 	apiMux.HandleFunc("GET /{$}", server.handleIndex)

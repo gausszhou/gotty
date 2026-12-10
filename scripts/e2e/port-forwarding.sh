@@ -10,9 +10,10 @@
 #   2. PUT starts a listener immediately and the response says active;
 #   3. an HTTP request through the mapped port reaches the web server;
 #   4. the list is persisted and survives a restart;
-#   5. clearing the list closes the listener;
-#   6. a browser cross-site PUT is rejected (403);
-#   7. a corrupt forwards file aborts startup with the path in the error.
+#   5. the connectivity test endpoint dials live targets and reports closed ones;
+#   6. clearing the list closes the listener;
+#   7. a browser cross-site PUT is rejected (403);
+#   8. a corrupt forwards file aborts startup with the path in the error.
 #
 # Usage: bash scripts/e2e/port-forwarding.sh [path-to-gotty]
 # Requires: jq, curl, go, and a built gotty binary (default ./build/gotty).
@@ -24,6 +25,7 @@ root="$(cd "$here/../.." && pwd)"
 tmp="$(mktemp -d)"
 web_port=19050
 fwd_port=19051
+fwd_port2=19052
 server="http://127.0.0.1:$web_port"
 forwards_file="$tmp/forwards.json"
 server_pid=""
@@ -92,10 +94,10 @@ curl -fsS "$server/api/forwards" | jq -e '.forwards | length == 0' >/dev/null \
   || fail "fresh server should have no mappings"
 
 # ---- 2. PUT applies immediately ------------------------------------------
-body="{\"forwards\":[{\"listen_port\":$fwd_port,\"target_port\":$web_port}]}"
+body="{\"forwards\":[{\"name\":\"web\",\"listen_port\":$fwd_port,\"target_port\":$web_port}]}"
 curl -fsS -X PUT -H 'Content-Type: application/json' -d "$body" "$server/api/forwards" \
-  | jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p and .forwards[0].active == true' >/dev/null \
-  || fail "PUT did not report an active mapping"
+  | jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p and .forwards[0].active == true and .forwards[0].name == "web"' >/dev/null \
+  || fail "PUT did not report an active, named mapping"
 
 # ---- 3. traffic through the mapped port ----------------------------------
 curl -fsS --max-time 5 "http://127.0.0.1:$fwd_port/api/title" \
@@ -103,17 +105,38 @@ curl -fsS --max-time 5 "http://127.0.0.1:$fwd_port/api/title" \
   || fail "HTTP request through the mapped port failed"
 
 # ---- 4. persistence across restart ---------------------------------------
-jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p' "$forwards_file" >/dev/null \
-  || fail "mapping was not persisted"
+jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p and .forwards[0].name == "web"' "$forwards_file" >/dev/null \
+  || fail "mapping (with its name) was not persisted"
 stop_server
 start_server
 curl -fsS "$server/api/forwards" \
-  | jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p and .forwards[0].active == true' >/dev/null \
+  | jq -e --argjson p "$fwd_port" '.forwards[0].listen_port == $p and .forwards[0].active == true and .forwards[0].name == "web"' >/dev/null \
   || fail "mapping did not survive restart"
 curl -fsS --max-time 5 "http://127.0.0.1:$fwd_port/api/title" >/dev/null \
   || fail "restored mapping does not forward"
 
-# ---- 5. clearing closes the listener -------------------------------------
+# ---- 5. connectivity test endpoint ---------------------------------------
+# A live target answers ok:true with a latency.
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"listen_port\":$fwd_port}" "$server/api/forwards/test" \
+  | jq -e '.ok == true and .target != null and (.latency_ms >= 0)' >/dev/null \
+  || fail "test endpoint did not confirm the live target"
+
+# A closed target is ok:false (200), not an API error.
+body="{\"forwards\":[{\"name\":\"web\",\"listen_port\":$fwd_port,\"target_port\":$web_port},{\"name\":\"dead\",\"listen_port\":$fwd_port2,\"target_port\":1}]}"
+curl -fsS -X PUT -H 'Content-Type: application/json' -d "$body" "$server/api/forwards" >/dev/null \
+  || fail "PUT with a closed-target mapping failed"
+curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"listen_port\":$fwd_port2}" "$server/api/forwards/test" \
+  | jq -e '.ok == false and (.error | length > 0)' >/dev/null \
+  || fail "test endpoint did not report the closed target"
+
+# A port that is not in the list is a 404.
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' -d '{"listen_port":19999}' "$server/api/forwards/test")
+[[ "$code" == "404" ]] || fail "test on unknown mapping returned $code, want 404"
+
+# ---- 6. clearing closes the listener -------------------------------------
 curl -fsS -X PUT -H 'Content-Type: application/json' -d '{"forwards":[]}' "$server/api/forwards" \
   | jq -e '.forwards | length == 0' >/dev/null \
   || fail "PUT [] did not clear the list"
@@ -121,7 +144,7 @@ if curl -fsS --max-time 2 "http://127.0.0.1:$fwd_port/api/title" >/dev/null 2>&1
   fail "mapped port still answers after clearing the list"
 fi
 
-# ---- 6. cross-site browser write is rejected ------------------------------
+# ---- 7. cross-site browser write is rejected ------------------------------
 code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
   -H 'Content-Type: application/json' \
   -H 'Origin: http://evil.example' \
@@ -129,7 +152,7 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
   -d '{"forwards":[]}' "$server/api/forwards")
 [[ "$code" == "403" ]] || fail "cross-site PUT returned $code, want 403"
 
-# ---- 7. corrupt file is a startup error -----------------------------------
+# ---- 8. corrupt file is a startup error -----------------------------------
 stop_server
 printf '{not json' >"$forwards_file"
 if "$GOTTY_BIN" serve \

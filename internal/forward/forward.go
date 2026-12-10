@@ -10,6 +10,7 @@
 package forward
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -39,9 +40,36 @@ const (
 // Spec is one requested mapping: listen on Spec.ListenPort of the server's
 // --address and forward to the target host (same address, see
 // ResolveTargetHost) on Spec.TargetPort.
+//
+// Name is a human label for the settings table only. It is optional and
+// carries no routing semantics: renaming a mapping must not rebind its
+// listener (see Manager.Replace), which is why the manager compares the two
+// ports instead of the whole struct.
 type Spec struct {
-	ListenPort int `json:"listen_port"`
-	TargetPort int `json:"target_port"`
+	Name       string `json:"name,omitempty"`
+	ListenPort int    `json:"listen_port"`
+	TargetPort int    `json:"target_port"`
+}
+
+// ErrNoMapping reports a request for a mapping that is not in the list (a
+// "test" press on a row that was removed by another client, for instance).
+var ErrNoMapping = errors.New("no such mapping")
+
+// MaxNameRunes bounds the label so the table stays readable and the persisted
+// file cannot grow without limit.
+const MaxNameRunes = 64
+
+// validateName rejects labels that would break logging or the table layout.
+// Empty is fine: an unnamed mapping is rendered from its ports.
+func validateName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if len([]rune(trimmed)) > MaxNameRunes {
+		return fmt.Errorf("name is longer than %d characters", MaxNameRunes)
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t") {
+		return fmt.Errorf("name must not contain line breaks or tabs")
+	}
+	return nil
 }
 
 // Status is a Spec plus its runtime state. Active/Error/Connections are
@@ -61,6 +89,9 @@ type Status struct {
 func Validate(specs []Spec, webPort int) error {
 	seen := make(map[int]struct{}, len(specs))
 	for i, spec := range specs {
+		if err := validateName(spec.Name); err != nil {
+			return fmt.Errorf("forwards[%d]: %w", i, err)
+		}
 		if spec.ListenPort < minPort || spec.ListenPort > maxPort {
 			return fmt.Errorf("forwards[%d]: listen_port %d out of range (1-65535)", i, spec.ListenPort)
 		}

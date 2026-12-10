@@ -18,6 +18,8 @@ export interface SessionInfo {
 // from the settings dialog. Listen/target hosts are fixed server-side; the
 // UI only edits the two ports per row.
 export interface ForwardSpec {
+    // 规则名称只是表格里的标签,不参与路由:改名不会重绑监听。
+    name?: string;
     listen_port: number;
     target_port: number;
 }
@@ -26,6 +28,16 @@ export interface ForwardStatus extends ForwardSpec {
     active: boolean;
     error?: string;
     connections: number;
+}
+
+// ForwardTestResult 是 POST /api/forwards/test 的回答:服务端去 dial 该
+// 映射的目标端口。ok=false 是正常结果(目标服务没起来),不是请求失败。
+export interface ForwardTestResult {
+    ok: boolean;
+    listen_port: number;
+    target?: string;
+    latency_ms: number;
+    error?: string;
 }
 
 export interface ForwardsInfo {
@@ -175,5 +187,14 @@ export async function setForwards(forwards: ForwardSpec[]): Promise<ForwardsInfo
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ forwards }),
+    });
+}
+
+// testForward 让服务端探测一条映射的目标端口是否可达。
+export async function testForward(listenPort: number): Promise<ForwardTestResult> {
+    return fetchJSON<ForwardTestResult>('/api/forwards/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ listen_port: listenPort }),
     });
 }

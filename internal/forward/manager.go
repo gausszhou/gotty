@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -19,6 +20,10 @@ const (
 	// keepAlive lets the kernel notice dead peers without an application
 	// heartbeat (SSH has its own; this is the transport-level backstop).
 	keepAlive = 30 * time.Second
+	// probeTimeout bounds the reachability test behind the table's "test"
+	// button: it answers "is the target listening?" and must not hang the
+	// dialog when a service is down or a firewall drops the SYN silently.
+	probeTimeout = 3 * time.Second
 	// Transient Accept errors (EMFILE/ENFILE) must not spin the accept loop.
 	acceptBackoffMin = 5 * time.Millisecond
 	acceptBackoffMax = time.Second
@@ -166,7 +171,11 @@ func (m *Manager) Replace(specs []Spec) ([]Status, error) {
 	for _, spec := range specs {
 		if e, ok := current[spec.ListenPort]; ok {
 			delete(current, spec.ListenPort)
-			if e.spec == spec {
+			// Rename in place: a label change must not drop live connections
+			// (an SSH session through the mapping is the product here), so the
+			// comparison covers routing only — the two ports.
+			if e.spec.ListenPort == spec.ListenPort && e.spec.TargetPort == spec.TargetPort {
+				e.spec.Name = spec.Name
 				next = append(next, e)
 				continue
 			}
@@ -190,6 +199,45 @@ func (m *Manager) Replace(specs []Spec) ([]Status, error) {
 		m.serveLocked(e)
 	}
 	return m.statusLocked(), nil
+}
+
+// ProbeResult is the outcome of a reachability test for one mapping.
+type ProbeResult struct {
+	ListenPort int
+	Target     string
+	Latency    time.Duration
+}
+
+// Probe dials the mapping's target from the server.
+//
+// It deliberately does not go through the forwarding listener: a bind failure
+// is already reported as Status.Active/Error, while the question this answers
+// is whether the service behind a working mapping is actually up.
+func (m *Manager) Probe(listenPort int) (ProbeResult, error) {
+	m.mu.Lock()
+	target := ""
+	for _, e := range m.entries {
+		if e.spec.ListenPort == listenPort {
+			target = net.JoinHostPort(m.targetHost, strconv.Itoa(e.spec.TargetPort))
+			break
+		}
+	}
+	m.mu.Unlock()
+	if target == "" {
+		return ProbeResult{}, fmt.Errorf("%w: no mapping listens on port %d", ErrNoMapping, listenPort)
+	}
+
+	start := time.Now()
+	dialer := net.Dialer{Timeout: probeTimeout}
+	conn, err := dialer.DialContext(m.ctx, "tcp", target)
+	if err != nil {
+		if m.ctx.Err() != nil {
+			return ProbeResult{}, ErrClosed
+		}
+		return ProbeResult{ListenPort: listenPort, Target: target}, err
+	}
+	_ = conn.Close()
+	return ProbeResult{ListenPort: listenPort, Target: target, Latency: time.Since(start)}, nil
 }
 
 // Status returns a snapshot in the user's list order.

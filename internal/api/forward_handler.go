@@ -58,6 +58,11 @@ func (server *Server) handlePutForwards(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	specs := *req.Forwards
+	// Labels are display text: trim before storing so a rename through the
+	// table cannot persist accidental whitespace.
+	for i := range specs {
+		specs[i].Name = strings.TrimSpace(specs[i].Name)
+	}
 
 	if err := server.forwards.Validate(specs); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -82,6 +87,54 @@ func (server *Server) handlePutForwards(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, server.forwardsResponse(statuses))
 }
 
+// handleTestForward implements POST /api/forwards/test — dial the target of
+// one mapping from the server and report whether it answered.
+//
+// A failed dial is a normal result (200 with ok:false): the row renders the
+// reason, and "target is down" is not an API malfunction.
+func (server *Server) handleTestForward(w http.ResponseWriter, r *http.Request) {
+	if server.forwards == nil {
+		writeError(w, http.StatusServiceUnavailable, "port forwarding is disabled")
+		return
+	}
+
+	var req struct {
+		ListenPort int `json:"listen_port"`
+	}
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.ListenPort < 1 || req.ListenPort > 65535 {
+		writeError(w, http.StatusBadRequest, "listen_port out of range (1-65535)")
+		return
+	}
+
+	result, err := server.forwards.Probe(req.ListenPort)
+	resp := struct {
+		OK         bool   `json:"ok"`
+		ListenPort int    `json:"listen_port"`
+		Target     string `json:"target,omitempty"`
+		LatencyMS  int64  `json:"latency_ms"`
+		Error      string `json:"error,omitempty"`
+	}{OK: err == nil, ListenPort: req.ListenPort, Target: result.Target}
+	if err == nil {
+		resp.LatencyMS = result.Latency.Milliseconds()
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, forward.ErrNoMapping):
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	case errors.Is(err, forward.ErrClosed):
+		writeError(w, http.StatusServiceUnavailable, "port forwarding is shutting down")
+		return
+	default:
+		resp.Error = err.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func describeForwards(statuses []forward.Status) string {
 	if len(statuses) == 0 {
 		return "none"
@@ -92,7 +145,11 @@ func describeForwards(statuses []forward.Status) string {
 		if !s.Active {
 			state = "failed: " + s.Error
 		}
-		parts = append(parts, fmt.Sprintf("%d->%d(%s)", s.ListenPort, s.TargetPort, state))
+		label := ""
+		if s.Name != "" {
+			label = s.Name + " "
+		}
+		parts = append(parts, fmt.Sprintf("%s%d->%d(%s)", label, s.ListenPort, s.TargetPort, state))
 	}
 	return strings.Join(parts, ", ")
 }

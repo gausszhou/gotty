@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,6 +203,89 @@ func TestPutForwardsAppliesAndPersists(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := conn.Read(buf); err == nil {
 		t.Fatal("connection still readable after clearing mappings")
+	}
+}
+
+func TestPutForwardsNameIsTrimmedAndPersisted(t *testing.T) {
+	targetPort := startEchoTarget(t)
+	listenPort := reservePort(t)
+	ts, path := newForwardTestServer(t, nil)
+
+	body := fmt.Sprintf(`{"forwards":[{"name":"  SSH edge  ","listen_port":%d,"target_port":%d}]}`, listenPort, targetPort)
+	code, data := doForwardJSON(t, http.MethodPut, ts.URL+"/api/forwards", body, nil)
+	if code != http.StatusOK {
+		t.Fatalf("PUT status = %d, body = %s", code, data)
+	}
+	resp := decodeForwards(t, data)
+	if len(resp.Forwards) != 1 || resp.Forwards[0].Name != "SSH edge" {
+		t.Fatalf("name after PUT = %+v", resp.Forwards)
+	}
+
+	specs, err := forward.NewStore(path).Load()
+	if err != nil {
+		t.Fatalf("load persisted: %s", err)
+	}
+	if len(specs) != 1 || specs[0].Name != "SSH edge" {
+		t.Fatalf("persisted = %+v", specs)
+	}
+
+	// A label long enough to break the table is rejected before anything is
+	// persisted.
+	long := strings.Repeat("x", forward.MaxNameRunes+1)
+	body = fmt.Sprintf(`{"forwards":[{"name":%q,"listen_port":%d,"target_port":%d}]}`, long, listenPort, targetPort)
+	code, data = doForwardJSON(t, http.MethodPut, ts.URL+"/api/forwards", body, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("long name status = %d, body = %s", code, data)
+	}
+}
+
+func TestTestForwardProbesTarget(t *testing.T) {
+	targetPort := startEchoTarget(t)
+	listenPort := reservePort(t)
+	ts, _ := newForwardTestServer(t, nil)
+
+	body := fmt.Sprintf(`{"forwards":[{"listen_port":%d,"target_port":%d}]}`, listenPort, targetPort)
+	if code, data := doForwardJSON(t, http.MethodPut, ts.URL+"/api/forwards", body, nil); code != http.StatusOK {
+		t.Fatalf("PUT status = %d, body = %s", code, data)
+	}
+
+	code, data := doForwardJSON(t, http.MethodPost, ts.URL+"/api/forwards/test",
+		fmt.Sprintf(`{"listen_port":%d}`, listenPort), nil)
+	if code != http.StatusOK {
+		t.Fatalf("test status = %d, body = %s", code, data)
+	}
+	var probe struct {
+		OK        bool   `json:"ok"`
+		Target    string `json:"target"`
+		LatencyMS int64  `json:"latency_ms"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		t.Fatalf("decode probe %q: %s", data, err)
+	}
+	if want := net.JoinHostPort("127.0.0.1", strconv.Itoa(targetPort)); !probe.OK || probe.Target != want {
+		t.Fatalf("probe = %+v, want ok target %s", probe, want)
+	}
+
+	// A mapping that is not in the list cannot be tested.
+	code, data = doForwardJSON(t, http.MethodPost, ts.URL+"/api/forwards/test",
+		fmt.Sprintf(`{"listen_port":%d}`, reservePort(t)), nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("unknown mapping status = %d, body = %s", code, data)
+	}
+
+	// Out-of-range input is a request error.
+	code, _ = doForwardJSON(t, http.MethodPost, ts.URL+"/api/forwards/test", `{"listen_port":0}`, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("out-of-range status = %d, want 400", code)
+	}
+}
+
+func TestTestForwardDisabled(t *testing.T) {
+	ts, _ := newTestServer(t, nil)
+	code, _ := doForwardJSON(t, http.MethodPost, ts.URL+"/api/forwards/test", `{"listen_port":2222}`, nil)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", code)
 	}
 }
 
