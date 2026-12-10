@@ -238,26 +238,31 @@ step('switch-tab1')
 // 6. 设置弹窗:切暗色主题 + 切 English —— 设置项是图片里最容易漏掉的一块,
 //    而截图(gif)要展示的不只是终端,还有界面主题与多语言。改完不撤回:
 //    后面的销毁/刷新步骤顺带证明偏好能跨刷新保持。
-await evalJS(`document.querySelector('.tab-actions:not(.tab-actions-left) .icon-btn').click(); true`)
-await waitFor('settings modal', `!!document.querySelector('.settings-dialog')`)
+// 按 title 点 ⚙:右侧动作区第一个 .icon-btn 现在是"分享"(有活动会话时),
+// 不能再靠位置取按钮。
+await evalJS(`document.querySelector('button[title="打开设置"], button[title="Open settings"]').click(); true`)
+await waitFor('settings drawer', `!!document.querySelector('.side-drawer')`)
 await sleep(900)
 await snap('settings-open')
-// 主题:第 1 组选项的 [跟随系统, 暗色, 亮色] → 点暗色
+// 主题:第 1 组选项的 [跟随系统, 暗色, 亮色] → 点暗色;
+// 语言:第 2 组选项的 [跟随系统, 中文, English] → 点 English。
+// 抽屉里选中只是草稿,点底部"确定"才生效并关闭。
+const themeBefore = await evalJS(`document.documentElement.dataset.theme`)
 await evalJS(`document.querySelectorAll('.settings-section')[0].querySelectorAll('.option-btn')[1].click(); true`)
-await waitFor('dark theme applied', `document.documentElement.dataset.theme === 'dark'`)
-console.log('ASSERT theme switch: PASS (data-theme=dark)')
-await sleep(900)
-await snap('settings-dark')
-// 语言:第 2 组选项的 [跟随系统, 中文, English] → 点 English
 await evalJS(`document.querySelectorAll('.settings-section')[1].querySelectorAll('.option-btn')[2].click(); true`)
+await sleep(900)
+await snap('settings-draft')
+if ((await evalJS(`document.documentElement.dataset.theme`)) !== themeBefore) {
+    throw new Error('assert failed: theme applied before confirm')
+}
+await evalJS(`document.querySelector('.drawer-footer .primary-btn').click(); true`)
+await waitFor('settings closed', `!document.querySelector('.side-drawer')`)
+await waitFor('dark theme applied', `document.documentElement.dataset.theme === 'dark'`)
 await waitFor('english applied', `document.documentElement.lang === 'en'`)
-const settingsTitle = await evalJS(`document.querySelector('.settings-title').textContent`)
-console.log(`ASSERT lang switch: PASS (title=${JSON.stringify(settingsTitle)})`)
+console.log('ASSERT settings confirm: PASS (data-theme=dark, lang=en)')
 await sleep(900)
 await snap('settings-dark-en')
-await evalJS(`document.querySelector('.settings-close').click(); true`)
-await waitFor('settings closed', `!document.querySelector('.settings-dialog')`)
-await sleep(900)
+await sleep(600)
 await snap('settings-applied')
 step('settings-applied')
 
