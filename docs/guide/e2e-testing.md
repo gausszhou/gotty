@@ -65,6 +65,7 @@ const ws = new WebSocket(page.webSocketDebuggerUrl)
 | `scripts/e2e/resilience.mjs` | 空态卡片点击创建;会话已销毁 → TerminalPane 自动重建(服务端复活) |
 | `scripts/e2e/exit-switch.mjs` | 页签里 `exit`:页签消失后自动切到最近使用的页签(MRU,不是相邻页签);最后一个页签退出 → 空态卡片、无残留 pane |
 | `scripts/e2e/watch-share.mjs` | 分享链接(`#/watch/<id>`)→ 双观众并行观看 → ANSI 颜色全保真 → 观众改视口不改会话几何 → 销毁/自然退出的结束态 |
+| `scripts/e2e/side-drawer.mjs` | 抽屉壳层两处使用:端口映射(宽 560px 贴右 → 头部只有标题+关闭、监听地址/复制在工具栏第二行 → 4 列端口合并 → 初始焦点在搜索框 → 底部无提示文字、取消+保存垂直居中 → 40 次 Tab 不逃逸 → 空闲 Esc 关闭 → 编辑态 Esc 先取消编辑 → 遮罩点击关闭 → 900px 满宽)与设置(宽 440px → 初始焦点在主题选项 → 三段设置 → 底部取消/确定同高贴右 → 选中不立即生效、取消丢弃 → 确定后主题生效 → Esc 关闭) |
 
 临时探索脚本(未沉淀的)可放 `/tmp/cdp-*.mjs`,但**结论场景请沉淀回 `scripts/e2e/`**。
 

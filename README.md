@@ -14,7 +14,7 @@ snapshots or GIF animations, Playwright-style.
 # Features
 
 - **Multiple sessions** — create, attach, detach and destroy terminal sessions via a REST API.
-- **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, from its own top-bar dialog; a plain L4 forward, not an SSH implementation.
+- **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, from its own top-bar drawer; a plain L4 forward, not an SSH implementation.
 - **Terminal capture** — `gotty capture` runs any command and returns its rendered result as text, styled JSON cells or HTML; no browser, no running server.
 - **Reconnection** — the process keeps running while the client is disconnected; a refresh (same id) resumes the same session.
 - **Modern frontend** — Vite + Vue 3 + xterm.js with WebGL rendering and an i18n UI (中文/English).
