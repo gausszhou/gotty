@@ -11,7 +11,10 @@
 #      sends SGR bytes anyway;
 #   5. conditional bracketed paste: a mode-2004 fixture receives ONE wrapped
 #      ESC[200~…ESC[201~ block, not one line at a time;
-#   6. `gotty usage` stays in cheat-sheet size (< 6000 bytes).
+#   6. the session list is device-scoped (0011): only sessions created by the
+#      scripted device id are listed, web/curl sessions and other devices are
+#      not, and a headerless GET /api/sessions is rejected;
+#   7. `gotty usage` stays in cheat-sheet size (< 6000 bytes).
 #
 # Usage: bash scripts/e2e/agent-api.sh [path-to-gotty]
 # Requires: jq, curl, go, and a built gotty binary (default ./build/gotty).
@@ -19,6 +22,11 @@
 set -euo pipefail
 
 GOTTY_BIN="${1:-./build/gotty}"
+
+# The CLI device id (ADR 0003) used by every call below. Setting it explicitly
+# keeps this test out of the real ~/.gotty/client-id and gives the list case a
+# known owner; the "web" session in case 6 is created without it.
+export GOTTY_CLIENT_ID="eeeeeeeeeeeeeeee"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 tmp="$(mktemp -d)"
@@ -368,9 +376,49 @@ if grep -q 'PASTE_REPORT wrapped=no' <<<"$screen_text"; then
 fi
 kill_session "$id"
 
-# ---- case 6: usage size ---------------------------------------------------
+# ---- case 6: device-scoped session list (0011 / ADR 0003) -----------------
 
-echo "== case 6: gotty usage stays a cheat sheet (< 6000 bytes) =="
+echo "== case 6: the session list is scoped to this device =="
+create_session --width 100 --height 30 -- sh -c 'sleep 30'
+id=$SESSION_ID
+
+# A session created the way the web UI does it (no X-Gotty-Client) is unowned
+# and must never appear in any device's list.
+web_id="w00000000000000w"
+curl -fsS -X POST "$server/api/sessions" -H 'Content-Type: application/json' \
+  -d "{\"id\":\"$web_id\",\"command\":\"sh\",\"args\":[\"-c\",\"sleep 30\"]}" \
+  -o /dev/null || fail "curl create of the unowned session failed"
+active_sessions+=("$web_id")
+
+list_json=$("$GOTTY_BIN" list --server "$server" --json) || fail "gotty list failed"
+if ! jq -e --arg id "$id" '.sessions | map(.id) | index($id) != null' \
+  >/dev/null 2>&1 <<<"$list_json"; then
+  fail "gotty list missed the session this device created: $list_json"
+fi
+if jq -e --arg id "$web_id" '.sessions | map(.id) | index($id) != null' \
+  >/dev/null 2>&1 <<<"$list_json"; then
+  fail "gotty list leaked an unowned (web/curl) session: $list_json"
+fi
+
+# A different device sees nothing — the list is not "all CLI sessions".
+other_json=$(GOTTY_CLIENT_ID="ffffffffffffffff" "$GOTTY_BIN" list --server "$server" --json) ||
+  fail "gotty list as another device failed"
+if jq -e '.sessions | length > 0' >/dev/null 2>&1 <<<"$other_json"; then
+  fail "another device saw this device's sessions: $other_json"
+fi
+
+# There is deliberately no all-sessions form: no header means 400, not a list.
+code=$(curl -s -o /dev/null -w '%{http_code}' "$server/api/sessions")
+if [[ "$code" != "400" ]]; then
+  fail "headerless GET /api/sessions returned $code, want 400"
+fi
+
+kill_session "$id"
+kill_session "$web_id"
+
+# ---- case 7: usage size ---------------------------------------------------
+
+echo "== case 7: gotty usage stays a cheat sheet (< 6000 bytes) =="
 "$GOTTY_BIN" usage >"$tmp/usage.txt" || fail "gotty usage failed"
 usage_bytes=$(wc -c <"$tmp/usage.txt" | tr -d ' ')
 echo "usage: $usage_bytes bytes"
@@ -381,4 +429,4 @@ if [[ "$usage_bytes" -le 1000 ]]; then
   fail "gotty usage is only $usage_bytes bytes; the cheat sheet looks truncated"
 fi
 
-echo "PASS: agent API e2e (6 cases)"
+echo "PASS: agent API e2e (7 cases)"

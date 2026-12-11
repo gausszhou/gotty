@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -143,7 +144,7 @@ func parseSignal(value int, fallback syscall.Signal) syscall.Signal {
 // termOpts are applied on top of the manager's base terminal options
 // (e.g. terminal.WithInitialSize for the requested PTY size).
 func (m *Manager) Create(command string, args []string, termOpts ...terminal.Option) (*Session, error) {
-	sess, _, err := m.CreateWithID("", command, args, termOpts...)
+	sess, _, err := m.CreateWithID("", "", command, args, termOpts...)
 	return sess, err
 }
 
@@ -158,8 +159,14 @@ func (m *Manager) Create(command string, args []string, termOpts ...terminal.Opt
 //   - otherwise a fresh session is started with the given id.
 //
 // An empty id makes the server generate one (legacy clients).
+//
+// clientID is the creating device's id (the CLI's client id, ADR 0003);
+// empty means the session has no owner and is never listed. A resurrected
+// session keeps the owner recorded with it — knowing the id is not enough to
+// take a session over.
+//
 // The id must be format-validated by the caller before calling this.
-func (m *Manager) CreateWithID(id, command string, args []string, termOpts ...terminal.Option) (*Session, bool, error) {
+func (m *Manager) CreateWithID(id, clientID, command string, args []string, termOpts ...terminal.Option) (*Session, bool, error) {
 	m.mu.Lock()
 
 	// 幂等:同 id 已存活 → 直接返回现有会话
@@ -187,6 +194,10 @@ func (m *Manager) CreateWithID(id, command string, args []string, termOpts ...te
 			recorded = true
 		}
 	}
+	if recorded {
+		// 归属跟随记录:复活不能把会话改到别的设备名下 (ADR 0003)。
+		clientID = record.ClientID
+	}
 
 	if id == "" {
 		id = utils.RandomString(16)
@@ -213,13 +224,15 @@ func (m *Manager) CreateWithID(id, command string, args []string, termOpts ...te
 		mirror = m.mirrorF(term)
 	}
 	s := New(id, term, WithScreenMirror(mirror), withAnswerQueries(m.answerQueries))
+	s.clientID = clientID
 	m.sessions[s.ID()] = s
 
 	meta := Metadata{
-		ID:      s.ID(),
-		Command: command,
-		Args:    args,
-		State:   s.State().String(),
+		ID:       s.ID(),
+		Command:  command,
+		Args:     args,
+		State:    s.State().String(),
+		ClientID: clientID,
 	}
 	if recorded {
 		// 复活:保留原记录的创建时间与标题,运行次数 +1
@@ -249,6 +262,32 @@ func (m *Manager) Status(ids []string) []*Session {
 		}
 	}
 	return sessions
+}
+
+// ListByClient returns the alive sessions created by clientID, ordered by
+// creation time (id breaks ties). Sessions without an owner (web UI / curl)
+// are never listed, and an empty clientID matches nothing: the list is
+// device-scoped by design (ADR 0003) — there is no all-sessions list.
+func (m *Manager) ListByClient(clientID string) []*Session {
+	if clientID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		if s.ClientID() != clientID || s.Exited() {
+			continue
+		}
+		list = append(list, s)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].CreatedAt().Equal(list[j].CreatedAt()) {
+			return list[i].CreatedAt().Before(list[j].CreatedAt())
+		}
+		return list[i].ID() < list[j].ID()
+	})
+	return list
 }
 
 // Get returns the session with the given id.

@@ -11,9 +11,10 @@ import (
 
 // capturedRunRequest is what the fake server saw.
 type capturedRunRequest struct {
-	method string
-	path   string
-	body   map[string]interface{}
+	method   string
+	path     string
+	clientID string
+	body     map[string]interface{}
 }
 
 // newCreateSessionServer returns a fake POST /api/sessions endpoint.
@@ -22,6 +23,7 @@ func newCreateSessionServer(t *testing.T, status int, response string, got *capt
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.method = r.Method
 		got.path = r.URL.Path
+		got.clientID = r.Header.Get(clientIDHeader)
 		data, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(data, &got.body)
 		w.WriteHeader(status)
@@ -31,6 +33,8 @@ func newCreateSessionServer(t *testing.T, status int, response string, got *capt
 
 func executeRunCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	// Keep the run tests off the real ~/.gotty/client-id.
+	t.Setenv(clientIDEnv, "hhhhhhhhhhhhhhhh")
 	cmd := buildAgentRunCmd()
 	var out strings.Builder
 	cmd.SetOut(&out)
@@ -56,6 +60,9 @@ func TestRunPostsFullSessionRequest(t *testing.T) {
 
 	if got.method != http.MethodPost || got.path != "/api/sessions" {
 		t.Errorf("request = %s %s, want POST /api/sessions", got.method, got.path)
+	}
+	if got.clientID != "hhhhhhhhhhhhhhhh" {
+		t.Errorf("client id header = %q, want the device id from %s", got.clientID, clientIDEnv)
 	}
 	if out != "abcdefghij012345\n" {
 		t.Errorf("stdout = %q, want the bare session id", out)
