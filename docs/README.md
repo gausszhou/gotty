@@ -21,6 +21,7 @@
 |---|---|
 | [`0001-client-generated-session-ids.md`](adr/0001-client-generated-session-ids.md) | 会话 id 由客户端生成,设备本地清单成为列表的唯一来源 |
 | [`0002-local-port-forwarding.md`](adr/0002-local-port-forwarding.md) | 端口映射只做 L4,目标地址跟随监听地址(不做 SSH / 同端口复用) |
+| [`0003-device-scoped-session-list.md`](adr/0003-device-scoped-session-list.md) | 会话列表按设备作用域,只列出 CLI 创建的会话 |
 
 ### 设计文档 — `docs/design/`
 
@@ -46,6 +47,7 @@
 | [`0008-tui-test-skill.md`](feat/0008-tui-test-skill.md) | TUI 验收测试:`gotty run` + `gotty-tui-test` skill(harness 模板 / 失败取证 / CI 防腐) | 已实施 |
 | [`0009-port-forwarding.md`](feat/0009-port-forwarding.md) | 端口映射:顶部栏抽屉维护「前端口 → 后端口」,纯 L4 转发 + 持久化 | 已实施(2026-12-08;2026-12-10 改右侧抽屉) |
 | [`0010-serve-background.md`](feat/0010-serve-background.md) | 后台运行:`gotty serve --background` 重新 exec 自身并脱离终端 | 已实施(2026-12-09) |
+| [`0011-session-list.md`](feat/0011-session-list.md) | 按设备的会话列表:`GET /api/sessions` + `gotty list`,只列本设备经 CLI 创建的存活会话 | 已实施(2026-12-11) |
 
 ### 修复记录 — `docs/fix/`
 

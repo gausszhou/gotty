@@ -156,6 +156,7 @@ GIF 调参:`--gif-fps`(默认 10,受截图速度限制实际约 2–5)、
 
 ```sh
 ID=$(gotty run --width 120 --height 40 -- ./my-tui)
+gotty list                              # 本设备经 CLI 创建的会话(不需要 --session)
 gotty screen --session "$ID"
 gotty press q --session "$ID"
 ```
@@ -163,6 +164,9 @@ gotty press q --session "$ID"
 stdout 只有会话 id(命令替换直接可用);`--json` 改为完整会话记录。
 它就是 `POST /api/sessions` 的薄封装,支持会话级
 `--env/--cwd/--term/--scrollback` 与幂等 `--id`,是其余 agent 命令的起点。
+`gotty list` 是唯一不需要 id 的 agent 命令:它按设备 id(`~/.gotty/client-id`,
+`GOTTY_CLIENT_ID` 可覆盖)只列出本设备经 CLI 创建的会话,Web UI 或别的设备
+创建的会话不会出现。
 
 要测 TUI?安装 `gotty-tui-test` skill——一份可执行的 shell/jq 骨架
 (隔离服务走 `--port 0`、`wait` + 断言、失败取证、清理),agent 可以照着做:
@@ -343,6 +347,7 @@ gotty tmux new -A -s gotty top     # 观看者看到同一画面(默认可键入
 
 ```
 POST   /api/sessions               create a session (empty command uses the default command)
+GET    /api/sessions               本设备的会话列表(需 X-Gotty-Client: <设备 id>)
 POST   /api/sessions/status        query liveness of client manifest ids {"ids": [...]}
 GET    /api/sessions/:id           session detail
 PUT    /api/sessions/:id/title     rename a session (persisted in the record)
@@ -360,8 +365,10 @@ PUT    /api/forwards               replace the mapping list {"forwards": [{"list
 
 `POST /api/sessions` 接受可选的客户端 id(16 位 base36):存活的 id 返回
 现有会话(`200` 幂等),有记录的 id **复活**(记录的 command/args,
-`run_count+1`),未知/新 id(或不带)则新建会话。没有会话列表端点——
-清单在客户端。
+`run_count+1`),未知/新 id(或不带)则新建会话。没有「全部会话」列表——
+清单在客户端;`GET /api/sessions` 是按设备作用域的列表:必须带
+`X-Gotty-Client: <16 位 base36>`,只返回该设备创建且存活的会话
+(`gotty list` 会带上 CLI 的设备 id)。
 
 ### Agent 驱动
 

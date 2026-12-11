@@ -112,7 +112,8 @@ GoTTY - {{ .command }}@{{ .hostname }}
 多会话能力通过 REST API 暴露：
 
 ```text
-POST   /api/sessions               创建会话（可携带客户端 id → 幂等/复活）
+POST   /api/sessions               创建会话（可携带客户端 id → 幂等/复活；可选 X-Gotty-Client 标记归属）
+GET    /api/sessions               本设备的会话列表（需 X-Gotty-Client: <16 位 base36>）
 POST   /api/sessions/status        批量查询清单 id 的存活状态 {"ids":[...]}
 GET    /api/sessions/:id           查看会话详情
 PUT    /api/sessions/:id/title     设置显示名（持久化到记录）
@@ -131,8 +132,11 @@ PUT    /api/forwards               整体替换映射 {"forwards":[{"name":"SSH"
 POST   /api/forwards/test          探测一条映射的目标端口 {"listen_port":2222}（不可达返回 ok=false，不是错误码）
 ```
 
-服务端**不提供会话列表**端点：清单在客户端 localStorage，服务端只按
+服务端**不提供「全部会话」列表**：清单在客户端 localStorage，服务端只按
 id 记录（存活幂等、有记录则复活——用记录的 command/args 重建,`run_count+1`）。
+`GET /api/sessions` 是按**设备作用域**的列表（ADR 0003）：必须带
+`X-Gotty-Client`，只返回该设备创建且存活的会话；Web UI / curl 创建的会话
+没有归属，不会出现在任何人的列表里。
 
 ```bash
 curl -X POST localhost:9049/api/sessions -d '{"command": "top", "width": 120, "height": 40}'
@@ -147,10 +151,12 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top", "width": 120, "h
 ### Agent 驱动（CLI 与 REST）
 
 `gotty` 自带一组薄封装命令，全部可以用 `--server` / `--session` 指向远端；
-服务端不保存会话清单，所以先建会话并记住 id：
+服务端不保存全量清单，所以先建会话并记住 id（`gotty list` 可以找回本设备
+经 CLI 创建、仍在运行的会话，不需要 id）：
 
 ```bash
 ID=$(gotty run --width 120 --height 40 -- vim -u NONE)
+gotty list --json                          # 本设备的 CLI 会话（设备 id 见 ADR 0003）
 gotty screen --session "$ID"
 gotty press Escape : q ! Enter --session "$ID"
 gotty kill --session "$ID"
