@@ -458,7 +458,7 @@ curl "localhost:9049/api/sessions/<id>/screen?format=text"
 ```sh
 make install   # pnpm install for the pnpm workspace
 make build     # frontend (Vite) -> static (go:embed) -> ./build/gotty
-make all       # frontend + static + cross-platform release (linux/amd64 + arm64)
+make all       # frontend + static + release matrix (linux/darwin amd64+arm64, windows/amd64)
 make docs      # VitePress documentation site (apps/docs)
 make test      # go vet + gofmt + go test
 ```

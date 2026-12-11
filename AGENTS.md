@@ -68,7 +68,7 @@ Layout:
 | `internal/keys/` | key name → bytes |
 | `internal/forward/` | deployment-level TCP port mappings (`--address` port → same-host port; dedicated top-bar drawer, plain L4) |
 | `internal/api/` | HTTP + WebSocket server, REST handlers |
-| `docs/feat/` | feature specs (0001–0009) with implementation status |
+| `docs/feat/` | feature specs (0001–0010) with implementation status |
 | `docs/design/` | design notes |
 
 Conventions worth knowing:

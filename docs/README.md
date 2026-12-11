@@ -20,13 +20,14 @@
 | 文档 | 内容 |
 |---|---|
 | [`0001-client-generated-session-ids.md`](adr/0001-client-generated-session-ids.md) | 会话 id 由客户端生成,设备本地清单成为列表的唯一来源 |
+| [`0002-local-port-forwarding.md`](adr/0002-local-port-forwarding.md) | 端口映射只做 L4,目标地址跟随监听地址(不做 SSH / 同端口复用) |
 
 ### 设计文档 — `docs/design/`
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
 | [`feat-architecture.md`](design/feat-architecture.md) | 现代化重构设计(多会话 / REST / 二进制 WS / 前端现代化) | 已落地 |
-| [`capture-design.md`](design/capture-design.md) | capture 命令设计方案(M1–M4 里程碑) | M1–M3 已实现,M4 待实施 |
+| [`capture-design.md`](design/capture-design.md) | capture 命令设计方案(M1–M5 里程碑) | M1–M5 均已实现(2026-11-04) |
 | [`ws-multiplex.md`](design/ws-multiplex.md) | WebSocket 连接复用与二进制路由协议 | 已落地(见 0005 的 monitor 订阅) |
 | [`readonly-watch.md`](design/readonly-watch.md) | 只读观看:分享链接、`mode=viewer` 全保真通道(不抢占/不改尺寸) | 已实现 |
 
@@ -38,11 +39,13 @@
 | [`0001-agent-driving-api.md`](feat/0001-agent-driving-api.md) | Agent 可驱动 API:读屏 / 等待 / 输入注入 | 已实施 |
 | [`0002-native-emulator-completeness.md`](feat/0002-native-emulator-completeness.md) | native 仿真器完整度:查询应答与缺失 CSI 对齐 | 已实施(路线 A) |
 | [`0003-distribution-self-update.md`](feat/0003-distribution-self-update.md) | 分发与自更新:install.sh + gotty self update | 已实施 |
-| [`0004-agent-input-parity.md`](feat/0004-agent-input-parity.md) | 输入侧对齐:鼠标驱动 / 键名层 / 粘贴 + agent CLI 面 | 已实施(验收测试待补) |
-| [`0005-observation-and-config.md`](feat/0005-observation-and-config.md) | 观察侧与配置面补齐:scrollback / monitor / CJK 栅格化 / per-session 配置 / agent 自描述 | 已实施(验收测试待补) |
+| [`0004-agent-input-parity.md`](feat/0004-agent-input-parity.md) | 输入侧对齐:鼠标驱动 / 键名层 / 粘贴 + agent CLI 面 | 已实施(验收已补齐 2026-11-03) |
+| [`0005-observation-and-config.md`](feat/0005-observation-and-config.md) | 观察侧与配置面补齐:scrollback / monitor / CJK 栅格化 / per-session 配置 / agent 自描述 | 已实施(验收已补齐 2026-11-03) |
 | [`0006-ui-token-and-component-spec.md`](feat/0006-ui-token-and-component-spec.md) | UI Token 与组件规格:颜色 / 尺寸 / 控件收敛(对齐 VSCode Dark/Light Modern) | 已实施 |
 | [`0007-theme-and-language-preference.md`](feat/0007-theme-and-language-preference.md) | 主题与语言偏好:都支持「跟随系统」且默认跟随 | 已实施 |
 | [`0008-tui-test-skill.md`](feat/0008-tui-test-skill.md) | TUI 验收测试:`gotty run` + `gotty-tui-test` skill(harness 模板 / 失败取证 / CI 防腐) | 已实施 |
+| [`0009-port-forwarding.md`](feat/0009-port-forwarding.md) | 端口映射:顶部栏抽屉维护「前端口 → 后端口」,纯 L4 转发 + 持久化 | 已实施(2026-12-08;2026-12-10 改右侧抽屉) |
+| [`0010-serve-background.md`](feat/0010-serve-background.md) | 后台运行:`gotty serve --background` 重新 exec 自身并脱离终端 | 已实施(2026-12-09) |
 
 ### 修复记录 — `docs/fix/`
 
