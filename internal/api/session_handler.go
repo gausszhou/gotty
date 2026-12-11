@@ -151,6 +151,12 @@ type sessionStatusResponse struct {
 	Sessions map[string]session.StateDescription `json:"sessions"`
 }
 
+// listSessionsResponse is the device-scoped list (ADR 0003): only sessions
+// created by the caller's client id, alive ones only.
+type listSessionsResponse struct {
+	Sessions []session.StateDescription `json:"sessions"`
+}
+
 // handleCreateSession implements POST /api/sessions.
 // A client-chosen id (16 base36 chars) makes the call idempotent
 // (alive → existing session) or resurrect the recorded session
@@ -159,6 +165,11 @@ type sessionStatusResponse struct {
 // createTokenHeader carries the token an in-process helper (browser capture
 // engine) presents when it creates sessions via the embedded loopback listener.
 const createTokenHeader = "X-Gotty-Create-Token"
+
+// clientIDHeader carries the creating device's id (the CLI's client id,
+// ADR 0003). Optional on create (absent = no owner, e.g. the web UI) and
+// required on the device-scoped list.
+const clientIDHeader = "X-Gotty-Client"
 
 func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	// Session creation is the exec primitive: every created session runs a
@@ -185,6 +196,11 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	clientID := strings.TrimSpace(r.Header.Get(clientIDHeader))
+	if clientID != "" && !utils.IsValidSessionID(clientID) {
+		writeError(w, http.StatusBadRequest, "invalid client id: must be 16 base36 characters")
+		return
+	}
 
 	command := req.Command
 	args := req.Args
@@ -209,7 +225,7 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		termOpts = append(termOpts, terminal.WithTerm(req.Term))
 	}
 
-	sess, created, err := server.manager.CreateWithID(req.ID, command, args, termOpts...)
+	sess, created, err := server.manager.CreateWithID(req.ID, clientID, command, args, termOpts...)
 	if err != nil {
 		switch err {
 		case session.ErrTooManySessions:
@@ -253,6 +269,31 @@ func (server *Server) handleSessionStatus(w http.ResponseWriter, r *http.Request
 	}
 	for _, sess := range server.manager.Status(req.IDs) {
 		resp.Sessions[sess.ID()] = sess.StateDescription()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleListSessions implements GET /api/sessions.
+//
+// The list is device-scoped: it returns only the alive sessions created with
+// the caller's X-Gotty-Client id. There is deliberately no all-sessions list
+// (ADR 0001); a request without the header is rejected rather than falling
+// back to one (ADR 0003).
+func (server *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	clientID := strings.TrimSpace(r.Header.Get(clientIDHeader))
+	if clientID == "" {
+		writeError(w, http.StatusBadRequest, "missing "+clientIDHeader+" header: the session list is device-scoped")
+		return
+	}
+	if !utils.IsValidSessionID(clientID) {
+		writeError(w, http.StatusBadRequest, "invalid client id: must be 16 base36 characters")
+		return
+	}
+
+	sessions := server.manager.ListByClient(clientID)
+	resp := listSessionsResponse{Sessions: make([]session.StateDescription, 0, len(sessions))}
+	for _, sess := range sessions {
+		resp.Sessions = append(resp.Sessions, sess.StateDescription())
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -89,11 +89,16 @@ func buildAgentRunCmd() *cobra.Command {
 				req.Args = args[1:]
 			}
 
+			clientID, err := ensureClientID()
+			if err != nil {
+				return err
+			}
 			client := &agentClient{
 				base:      resolveServerURL(server),
 				forceJSON: jsonOut,
 				client:    &http.Client{Timeout: timeout},
 				out:       cmd.OutOrStdout(),
+				clientID:  clientID,
 			}
 			data, err := client.post(cmd.Context(), "/api/sessions", req)
 			if err != nil {

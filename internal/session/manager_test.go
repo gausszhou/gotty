@@ -622,11 +622,11 @@ func TestCreateWithIDIdempotent(t *testing.T) {
 	m := NewManager(WithTerminalFactory(factory))
 
 	const id = "aaaaaaaaaaaaaaaa"
-	s1, created, err := m.CreateWithID(id, "mock", nil)
+	s1, created, err := m.CreateWithID(id, "", "mock", nil)
 	if err != nil || !created {
 		t.Fatalf("expected fresh create, got created=%v err=%v", created, err)
 	}
-	s2, created, err := m.CreateWithID(id, "mock", nil)
+	s2, created, err := m.CreateWithID(id, "", "mock", nil)
 	if err != nil || created {
 		t.Fatalf("expected idempotent hit, got created=%v err=%v", created, err)
 	}
@@ -645,7 +645,7 @@ func TestCreateWithIDResurrectsRecordedSession(t *testing.T) {
 	m := NewManager(WithTerminalFactory(factory), WithStore(store))
 
 	const id = "bbbbbbbbbbbbbbbb"
-	s1, _, err := m.CreateWithID(id, "mock", []string{"-x"})
+	s1, _, err := m.CreateWithID(id, "", "mock", []string{"-x"})
 	if err != nil {
 		t.Fatalf("failed to create: %s", err)
 	}
@@ -654,7 +654,7 @@ func TestCreateWithIDResurrectsRecordedSession(t *testing.T) {
 	}
 
 	// 复活:即使请求带了不同命令,也用记录中的命令重建
-	s2, created, err := m.CreateWithID(id, "totally-different", nil)
+	s2, created, err := m.CreateWithID(id, "", "totally-different", nil)
 	if err != nil {
 		t.Fatalf("failed to resurrect: %s", err)
 	}

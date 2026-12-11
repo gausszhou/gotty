@@ -40,6 +40,7 @@ import (
 func buildAgentCommands() []*cobra.Command {
 	return []*cobra.Command{
 		buildAgentRunCmd(),
+		buildAgentListCmd(),
 		buildAgentKillCmd(),
 		buildAgentScreenCmd(),
 		buildAgentScrollbackCmd(),
@@ -103,6 +104,9 @@ type agentClient struct {
 	forceJSON bool
 	client    *http.Client
 	out       io.Writer
+	// clientID is the creating device's id (ADR 0003): sent on session
+	// creation and on the device-scoped list. Empty = don't send.
+	clientID string
 }
 
 // newAgentClient resolves the server/session pair for a subcommand.
@@ -192,6 +196,9 @@ func (c *agentClient) do(ctx context.Context, method, path string, query url.Val
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.clientID != "" {
+		req.Header.Set(clientIDHeader, c.clientID)
 	}
 
 	resp, err := c.client.Do(req)

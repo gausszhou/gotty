@@ -19,6 +19,10 @@ type Metadata struct {
 	State     string   `json:"state"`
 	CreatedAt int64    `json:"created_at"` // unix seconds
 	RunCount  int      `json:"run_count"`  // resurrect 次数(首次创建为 0)
+	// ClientID is the device that created the session (the CLI's client id,
+	// ADR 0003). Empty = no owner (web UI / curl); such sessions are never
+	// returned by the device-scoped list. Old record files decode to "".
+	ClientID string `json:"client_id,omitempty"`
 }
 
 // Store persists session metadata (session history).

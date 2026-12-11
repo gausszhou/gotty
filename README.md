@@ -202,6 +202,7 @@ shell syntax. Full design: [docs/design/capture-design.md](docs/design/capture-d
 
 ```sh
 ID=$(gotty run --width 120 --height 40 -- ./my-tui)
+gotty list                              # the sessions this device created (no --session)
 gotty screen --session "$ID"
 gotty press q --session "$ID"
 ```
@@ -210,6 +211,10 @@ Prints the session id and nothing else, so command substitution works;
 `--json` prints the full session record instead. It mirrors
 `POST /api/sessions` (per-session `--env/--cwd/--term/--scrollback`,
 idempotent `--id`) and is the starting point for every other agent command.
+`gotty list` is the exception: it needs no id and shows the sessions this
+device created through the CLI (device-scoped by `~/.gotty/client-id`,
+`GOTTY_CLIENT_ID` overrides it; sessions created in the web UI or by another
+device are not listed).
 
 Testing a TUI? Install the `gotty-tui-test` skill — a runnable shell/jq
 harness (isolated server on `--port 0`, `wait` + assertions, failure
@@ -409,6 +414,7 @@ contain secrets.
 
 ```
 POST   /api/sessions               create a session (empty command uses the default command)
+GET    /api/sessions               this device's sessions (requires X-Gotty-Client: <id>)
 POST   /api/sessions/status        query liveness of client manifest ids {"ids": [...]}
 GET    /api/sessions/:id           session detail
 PUT    /api/sessions/:id/title     rename a session (persisted in the record)
@@ -427,8 +433,10 @@ PUT    /api/forwards               replace the mapping list {"forwards": [{"list
 `POST /api/sessions` accepts an optional client-chosen `id` (16 base36):
 an alive id returns the existing session (`200`), a recorded id
 **resurrects** it (recorded command/args, `run_count+1`), an unknown/new id
-(or none) creates a fresh session. There is no session list endpoint — the
-list lives client-side.
+(or none) creates a fresh session. There is no all-sessions list — the list
+lives client-side; `GET /api/sessions` is device-scoped: it requires
+`X-Gotty-Client: <16 base36>` and returns only the alive sessions created
+with that device id (`gotty list` sends the CLI's id).
 
 ### Agent driving
 

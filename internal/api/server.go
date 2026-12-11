@@ -246,8 +246,9 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 //	POST /api/forwards/test         dial one mapping's target (table "test")
 //	GET  /ws                        WebSocket(单连接多路复用;?mode=mirror 为只读监视通道)
 //
-// 注意:会话列表不再由服务端提供(客户端 localStorage 清单是列表来源),
-// 因此 GET /api/sessions 与 GET /api/sessions/history 已移除。
+// 注意:没有全量会话列表(客户端 localStorage 清单是列表来源,ADR 0001)。
+// GET /api/sessions 是按设备作用域的列表(ADR 0003):必须带
+// X-Gotty-Client 头,只返回该设备创建且存活的会话。
 // 单连接多路复用已实现(见 docs/design/ws-multiplex.md):一条 WS 承载 N 个
 // 会话通道,按路由帧 [session_id 16B][type][len][payload] 分发。
 func (server *Server) setupHandlers() http.Handler {
@@ -261,6 +262,7 @@ func (server *Server) setupHandlers() http.Handler {
 
 	// REST API — session management
 	apiMux.HandleFunc("POST /api/sessions", server.handleCreateSession)
+	apiMux.HandleFunc("GET /api/sessions", server.handleListSessions)
 	apiMux.HandleFunc("POST /api/sessions/status", server.handleSessionStatus)
 	apiMux.HandleFunc("GET /api/sessions/{id}", server.handleGetSession)
 	apiMux.HandleFunc("PUT /api/sessions/{id}/title", server.handleUpdateTitle)

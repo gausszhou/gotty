@@ -32,7 +32,8 @@ const agentUsageText = `gotty — agent cheat sheet (see AGENTS.md for the full 
 SETUP
   gotty serve --permit-write            # start the server (default :9049)
   ID=$(gotty run -- ./your-tui)         # create a session, print its id
-  Every command below needs a session id: --session $ID (or $GOTTY_SESSION).
+  gotty list                            # sessions this device created (no id needed)
+  Every command below except list needs --session $ID (or $GOTTY_SESSION).
   Point at another host with --server URL (or $GOTTY_SERVER).
   Output: human text on a TTY, ONE line of JSON otherwise or with --json.
 

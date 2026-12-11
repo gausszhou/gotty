@@ -117,6 +117,10 @@ type Session struct {
 	term      Terminal
 	createdAt time.Time
 	title     string // 显示名(重命名;同时持久化在 Store)
+	// clientID is the device that created the session (the CLI's client id,
+	// ADR 0003). Empty means no owner (web UI / curl); the device-scoped
+	// list never returns those. Immutable after creation.
+	clientID string
 
 	mu          sync.Mutex
 	state       State
@@ -260,6 +264,10 @@ func New(id string, term Terminal, opts ...SessionOption) *Session {
 
 // ID returns the session id.
 func (s *Session) ID() string { return s.id }
+
+// ClientID returns the device id that created the session ("" when it was
+// created without one, e.g. from the web UI). See ADR 0003.
+func (s *Session) ClientID() string { return s.clientID }
 
 // CreatedAt returns the creation time.
 func (s *Session) CreatedAt() time.Time { return s.createdAt }

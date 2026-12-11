@@ -21,6 +21,7 @@ Quick loop:
 
 ```sh
 ID=$(gotty run --width 120 --height 40 -- top)  # create, remember the id
+gotty list                                      # this device's CLI sessions (no --session)
 gotty screen --session "$ID"                    # read
 gotty press Escape : w q Enter --session "$ID"  # named keys
 gotty wait --regex 'Total: [0-9]+' --session "$ID"
@@ -35,10 +36,12 @@ Rules of thumb:
   shell execute each line.
 - **Target the mouse by label** (`--on-text` / `--on-regex`) instead of
   coordinates — it survives layout changes.
-- **`--session` is required.** The server keeps no session list (the client's
-  localStorage manifest is the source of truth), so there is no way to
-  discover or default to a session. Create one with `gotty run`, which prints
-  the id and nothing else.
+- **`--session` is required** for every command except `gotty list`. The
+  server keeps no all-sessions list (the client's localStorage manifest is the
+  source of truth), so there is no way to discover other sessions; `gotty list`
+  only shows the alive sessions this device created through the CLI
+  (`~/.gotty/client-id`, `GOTTY_CLIENT_ID` overrides it; ADR 0003). Create a
+  session with `gotty run`, which prints the id and nothing else.
 - **Machine-readable output**: stdout that is not a TTY (or `--json`) emits
   one line of JSON per result. Pipe into `jq`.
 - `wait` times out (5s by default) rather than hanging; the exit code is still
@@ -68,7 +71,7 @@ Layout:
 | `internal/keys/` | key name → bytes |
 | `internal/forward/` | deployment-level TCP port mappings (`--address` port → same-host port; dedicated top-bar drawer, plain L4) |
 | `internal/api/` | HTTP + WebSocket server, REST handlers |
-| `docs/feat/` | feature specs (0001–0010) with implementation status |
+| `docs/feat/` | feature specs (0001–0011) with implementation status |
 | `docs/design/` | design notes |
 
 Conventions worth knowing:
