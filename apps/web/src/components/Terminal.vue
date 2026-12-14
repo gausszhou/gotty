@@ -13,6 +13,14 @@ import { ImageAddon } from '@xterm/addon-image'
 import '@xterm/xterm/css/xterm.css'
 import { onThemeChange } from '../utils/theme'
 import { useXTermClipboard, loadClipboardAddon } from '../utils/clipboard'
+import { APIError, pasteImages as pasteSessionImages } from '../utils/api'
+import {
+    clipboardImageFiles,
+    fileToBase64,
+    validatePastedImages,
+    type ImagePasteStatus,
+} from '../utils/image-paste'
+import { logger } from '../utils/logger'
 
 const props = defineProps<{
     // 使用 DOM 渲染器而非 WebGL:图形协议图片(image addon)在 DOM
@@ -23,6 +31,10 @@ const props = defineProps<{
     // 不挂剪贴板 addon(OSC 52 可写观众剪贴板)、不自动 fit —— 观看者
     // 的窗口大小不能改变驱动者的 PTY 几何,改用 fitToGeometry()。
     mode?: 'attach' | 'watch'
+    // sessionId:attach 模式下的会话 id;提供时启用剪贴板图片粘贴
+    // (上传到服务端并注入路径,见 docs/feat/0013)。CaptureView 只渲染、
+    // 不传这个 prop,因此不会挂粘贴监听。
+    sessionId?: string
 }>()
 
 const watchMode = props.mode === 'watch'
@@ -31,6 +43,8 @@ const emit = defineEmits<{
     // 服务端 SetWindowTitle 帧;不再直接写 document.title,
     // 由上层(pane 头部)决定如何展示。
     (e: 'title', title: string): void
+    // 剪贴板图片粘贴的进行/结果状态,由 TerminalPane 显示短暂提示。
+    (e: 'image-paste', status: ImagePasteStatus): void
 }>()
 
 // 终端字体(等宽栈)与字号的单一真源是 index.css 的 --font-mono / --term-font-size:
@@ -155,6 +169,13 @@ onMounted(() => {
   // 观看页没有上行输入,不需要这些绑定(选区复制仍可用浏览器原生菜单)。
   if (!watchMode) useXTermClipboard(term)
 
+  // 图片粘贴:必须在捕获阶段装上,赶在 xterm 自己的 paste 处理之前。
+  // 只有剪贴板里真的有 image/* 时才 preventDefault;纯文本粘贴仍是
+  // xterm 原生流程(否则局域网 http 下依赖 Clipboard API 会失效)。
+  if (!watchMode && props.sessionId) {
+    terminalEl.value?.addEventListener('paste', onImagePaste, true)
+  }
+
   // 程序设置的终端标题(OSC 0/2,如 vim 的 "vim - file"):
   // xterm 解析后经 onTitleChange 上报,上层据此更新页签标题
   // (GNOME-Shell 风格:标题由程序自动命名/更新)。
@@ -185,9 +206,45 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (resizeHandler) window.removeEventListener('resize', resizeHandler)
+  terminalEl.value?.removeEventListener('paste', onImagePaste, true)
   unsubscribeTheme?.()
   term?.dispose()
 })
+
+// onImagePaste 在终端区域捕获粘贴事件。有图片时接管并上传;没有图片时
+// 原样放行,不改变文本粘贴 / OSC 52 等既有路径。
+function onImagePaste(event: Event) {
+  if (watchMode || !props.sessionId) return
+  const ev = event as ClipboardEvent
+  const files = clipboardImageFiles(ev.clipboardData)
+  if (files.length === 0) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  void uploadImages(files)
+}
+
+async function uploadImages(files: File[]) {
+  const sessionId = props.sessionId
+  if (!sessionId) return
+  const problem = validatePastedImages(files)
+  if (problem) {
+    emit('image-paste', { kind: 'error', reason: problem })
+    return
+  }
+  emit('image-paste', { kind: 'uploading' })
+  try {
+    const images = await Promise.all(files.map(async (file) => ({ data: await fileToBase64(file) })))
+    await pasteSessionImages(sessionId, images)
+    emit('image-paste', { kind: 'done' })
+  } catch (err) {
+    logger.warn('paste', 'image paste failed: %s', err)
+    let reason: 'forbidden' | 'not-found' | 'too-large' | 'failed' = 'failed'
+    if (err instanceof APIError && err.status === 403) reason = 'forbidden'
+    else if (err instanceof APIError && err.status === 413) reason = 'too-large'
+    else if (err instanceof APIError && err.status === 404) reason = 'not-found'
+    emit('image-paste', { kind: 'error', reason })
+  }
+}
 
 // fit 重新适配容器尺寸;v-show 隐藏后重新显示时必须调用(激活 watcher)。
 // 隐藏(v-show display:none)或未布局的容器高度为 0:FitAddon 会把 rows

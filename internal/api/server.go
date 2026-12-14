@@ -39,6 +39,15 @@ type Server struct {
 	// resolved (docs/feat/0009 §3); the API reports this concrete value.
 	listenAddress string
 
+	// pasteImages owns the bounded temp files behind POST
+	// /api/sessions/{id}/paste-image (docs/feat/0013). Its directory is
+	// created lazily, so deployments that never paste an image write nothing.
+	pasteImages *pasteImageStore
+	// pasteMu serializes the save → inject step of image paste. Without it a
+	// concurrent request can FIFO-evict this request's freshly saved files
+	// between save and Session.Paste (docs/feat/0013 §2.3).
+	pasteMu sync.Mutex
+
 	wsOriginMatcher *regexp.Regexp
 
 	activeConns sync.Map // *websocket.Conn -> struct{}
@@ -106,6 +115,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		titleStore:      NewTitleStore(options.TitleFile),
 		forwards:        forwards,
 		listenAddress:   listenAddress,
+		pasteImages:     newPasteImageStore(),
 		wsOriginMatcher: originMatcher,
 		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
@@ -129,6 +139,8 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 		server.forwards.Start()
 		defer server.forwards.Close()
 	}
+
+	defer func() { _ = server.pasteImages.close() }()
 
 	srv := &http.Server{
 		Handler: server.setupHandlers(),
@@ -239,6 +251,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 //	DELETE /api/sessions/{id}       destroy session
 //	POST /api/sessions/{id}/resize
 //	POST /api/sessions/{id}/signal
+//	POST /api/sessions/{id}/paste-image   upload images + paste their paths
 //	GET  /api/title                 deployment-wide page title (browser tab)
 //	PUT  /api/title                 save the page title {"title": "..."}
 //	GET  /api/forwards              port mappings + runtime status
@@ -274,6 +287,7 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.HandleFunc("GET /api/sessions/{id}/screen", server.handleGetScreen)
 	apiMux.HandleFunc("POST /api/sessions/{id}/wait", server.handleWaitSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/keys", server.handleKeys)
+	apiMux.HandleFunc("POST /api/sessions/{id}/paste-image", server.handlePasteImages)
 	apiMux.HandleFunc("POST /api/sessions/{id}/mouse", server.handleMouse)
 	apiMux.HandleFunc("GET /api/sessions/{id}/mouse", server.handleMouseState)
 

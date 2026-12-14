@@ -126,6 +126,13 @@ const messages: Record<Lang, Record<string, string>> = {
         'watch.openOwn': '打开我的终端',
         'watch.copyLink': '复制链接',
         'watch.size': '终端尺寸',
+        'image.uploading': '正在粘贴图片…',
+        'image.pasted': '图片路径已粘贴',
+        'image.tooMany': '一次最多粘贴 32 张图片',
+        'image.tooLarge': '图片总大小不能超过 20 MB',
+        'image.notFound': '会话已结束，无法粘贴图片',
+        'image.forbidden': '服务端未开启写入权限，无法粘贴图片',
+        'image.failed': '图片粘贴失败',
     },
     en: {
         'tab.new': 'New session',
@@ -233,6 +240,13 @@ const messages: Record<Lang, Record<string, string>> = {
         'watch.openOwn': 'Open my terminal',
         'watch.copyLink': 'Copy link',
         'watch.size': 'Terminal size',
+        'image.uploading': 'Pasting image…',
+        'image.pasted': 'Image path pasted',
+        'image.tooMany': 'At most 32 images can be pasted at once',
+        'image.tooLarge': 'Images cannot exceed 20 MB in total',
+        'image.notFound': 'This session has ended; image cannot be pasted',
+        'image.forbidden': 'Write access is disabled on the server',
+        'image.failed': 'Unable to paste image',
     },
 }
 

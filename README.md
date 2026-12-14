@@ -17,6 +17,7 @@ snapshots or GIF animations, Playwright-style.
 - **Port forwarding** — expose a local service (e.g. sshd on 22) on another port of the same listen address, from its own top-bar drawer; a plain L4 forward, not an SSH implementation.
 - **Terminal capture** — `gotty capture` runs any command and returns its rendered result as text, styled JSON cells or HTML; no browser, no running server.
 - **Reconnection** — the process keeps running while the client is disconnected; a refresh (same id) resumes the same session.
+- **Image paste** — screenshots from the browser clipboard are uploaded as server-side temp files and their absolute paths are pasted into the session; path-aware TUIs such as opencode attach them directly.
 - **Modern frontend** — Vite + Vue 3 + xterm.js with WebGL rendering and an i18n UI (中文/English).
 
 # Installation
@@ -424,6 +425,7 @@ POST   /api/sessions/:id/signal    send a signal {signal: "SIGINT" | "SIGHUP" | 
 GET    /api/sessions/:id/screen    read the rendered screen: ?format=text (default) | json | png
 POST   /api/sessions/:id/wait      block until the screen matches: {"regex": "...", "timeout_ms": 30000, "quiet_ms": 0}
 POST   /api/sessions/:id/keys      inject input bytes into the PTY: {"input": "ls -la\r", "encoding": "text" | "base64"}
+POST   /api/sessions/:id/paste-image upload images and paste their server paths (1–32 images, 20 MiB total)
 GET    /api/title                  deployment page title (browser tab; "" = unset)
 PUT    /api/title                  set the page title {"title": "..."}
 GET    /api/forwards               port mappings with status (active/error/connections)

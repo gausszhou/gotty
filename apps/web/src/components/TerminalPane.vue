@@ -1,7 +1,21 @@
 <template>
   <div class="terminal-pane">
     <!-- 纯净的 xterm:无头部、无边框、无任何修饰 -->
-    <Terminal ref="terminalRef" class="pane-terminal" @title="onProgramTitle" />
+    <Terminal
+        ref="terminalRef"
+        class="pane-terminal"
+        :session-id="sessionId"
+        @title="onProgramTitle"
+        @image-paste="onImagePaste"
+    />
+
+    <!-- 图片粘贴的短暂状态提示;不拦截终端输入 -->
+    <div
+        v-if="imageNotice"
+        class="image-paste-notice"
+        :class="{ 'image-paste-notice--error': imageNotice.kind === 'error' }"
+        role="status"
+    >{{ imageNotice.text }}</div>
 
     <!-- 断开 / 会话消失:VSCode 风格弹窗(异常态提示,正常态不出现) -->
     <div
@@ -35,6 +49,7 @@ import { probeSession, createSession, APIError } from '../utils/api'
 import { t } from '../utils/i18n'
 import { findManifestEntry, upsertManifest } from '../utils/manifest'
 import { logger } from '../utils/logger'
+import type { ImagePasteStatus } from '../utils/image-paste'
 
 const props = defineProps<{
     sessionId: string
@@ -64,6 +79,52 @@ const connState = ref<ConnState>('connecting')
 const overlayMessage = ref('')
 
 let wsWrapper: WSWrapper | null = null
+
+// 图片粘贴状态提示:上传中 / 成功 / 失败。上传失败不能让用户以为
+// Ctrl+V 生效了,所以错误必须可见;成功后短暂显示即收起。
+const imageNotice = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
+let imageNoticeTimer: ReturnType<typeof setTimeout> | null = null
+
+function showImageNotice(kind: 'info' | 'error', text: string, ttl: number) {
+    if (imageNoticeTimer) {
+        clearTimeout(imageNoticeTimer)
+        imageNoticeTimer = null
+    }
+    imageNotice.value = { kind, text }
+    if (ttl > 0) {
+        imageNoticeTimer = setTimeout(() => {
+            imageNotice.value = null
+            imageNoticeTimer = null
+        }, ttl)
+    }
+}
+
+function onImagePaste(status: ImagePasteStatus) {
+    if (status.kind === 'uploading') {
+        showImageNotice('info', t('image.uploading'), 0)
+        return
+    }
+    if (status.kind === 'done') {
+        showImageNotice('info', t('image.pasted'), 1500)
+        return
+    }
+    let key = 'image.failed'
+    switch (status.reason) {
+        case 'too-many':
+            key = 'image.tooMany'
+            break
+        case 'too-large':
+            key = 'image.tooLarge'
+            break
+        case 'not-found':
+            key = 'image.notFound'
+            break
+        case 'forbidden':
+            key = 'image.forbidden'
+            break
+    }
+    showImageNotice('error', t(key), 4000)
+}
 
 // resolveSession 确认绑定会话是否仍在,返回三态结果(见 ws.ts 的
 // SessionResolution):
@@ -249,6 +310,10 @@ watch(
 onBeforeUnmount(() => {
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
     clearRetryTimer()
+    if (imageNoticeTimer) {
+        clearTimeout(imageNoticeTimer)
+        imageNoticeTimer = null
+    }
     wsWrapper?.close()
     emit('latency', null)
 })
@@ -288,6 +353,31 @@ onBeforeUnmount(() => {
 .pane-terminal {
     width: 100%;
     height: 100%;
+}
+
+/* ── 图片粘贴状态提示 ── */
+.image-paste-notice {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    max-width: min(70%, 560px);
+    padding: 6px 12px;
+    background: var(--bg-dialog);
+    border: 1px solid var(--border-dialog);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-overlay);
+    color: var(--fg);
+    font-family: var(--font-ui);
+    font-size: var(--font-size-sm);
+    line-height: 1.4;
+    pointer-events: none;
+    z-index: 5;
+}
+
+.image-paste-notice--error {
+    border-color: var(--error);
+    color: var(--error);
 }
 
 /* ── 断开弹窗(仿 VSCode 模态框,仅异常态) ── */

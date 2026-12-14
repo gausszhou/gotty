@@ -15,6 +15,7 @@ GoTTY 是一个命令行工具,把你的 CLI 工具跑在**浏览器托管的终
 - **端口映射** — 在同一监听地址的另一个端口上暴露本机服务(例如 22 端口的 sshd),由顶部栏独立抽屉维护;纯 L4 转发,不是 SSH 实现。
 - **终端捕获** — `gotty capture` 执行任意命令并返回渲染结果(text / styled JSON cells / HTML);无需浏览器、无需运行中的服务。
 - **断线重连** — 客户端断开后进程继续运行;刷新页面(同 id)即恢复同一会话。
+- **粘贴图片** — 浏览器剪贴板里的截图会上传为服务端临时文件,并把绝对路径作为一次 paste 注入当前会话;opencode 等接受“粘贴图片路径”的 TUI 可直接附加图片。
 - **现代化前端** — Vite + Vue 3 + xterm.js WebGL 渲染,界面语言跟随浏览器(中文/English)并可手动切换。
 
 # 安装
@@ -357,6 +358,7 @@ POST   /api/sessions/:id/signal    send a signal {signal: "SIGINT" | "SIGHUP" | 
 GET    /api/sessions/:id/screen    read the rendered screen: ?format=text (default) | json | png
 POST   /api/sessions/:id/wait      block until the screen matches: {"regex": "...", "timeout_ms": 30000, "quiet_ms": 0}
 POST   /api/sessions/:id/keys      inject input bytes into the PTY: {"input": "ls -la\r", "encoding": "text" | "base64"}
+POST   /api/sessions/:id/paste-image 上传图片并粘贴服务端路径(1–32 张、总计 20 MiB)
 GET    /api/title                  deployment page title (browser tab; "" = unset)
 PUT    /api/title                  set the page title {"title": "..."}
 GET    /api/forwards               port mappings with status (active/error/connections)

@@ -157,6 +157,28 @@ export async function destroySession(id: string): Promise<void> {
     }
 }
 
+// PastedImage 是 POST /api/sessions/{id}/paste-image 的一项图片:标准 base64,
+// 不带 data: 前缀。服务端按解码后的字节识别格式。
+export interface PastedImage {
+    data: string
+}
+
+export interface PasteImagesResult {
+    paths: string[];
+    written: number;
+    bracketed: boolean;
+}
+
+// pasteImages 上传剪贴板图片;服务端把它们写成临时文件,并把绝对路径作为
+// 一次 paste 注入 PTY(opencode 等程序会读路径成为附件)。
+export async function pasteImages(sessionId: string, images: PastedImage[]): Promise<PasteImagesResult> {
+    return fetchJSON<PasteImagesResult>(`/api/sessions/${sessionId}/paste-image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images }),
+    });
+}
+
 // getPageTitle 读取部署级页面标题(设置弹窗保存、服务端持久化,
 // 展示在浏览器标签页上;空字符串 = 未设置)。
 export async function getPageTitle(): Promise<string> {

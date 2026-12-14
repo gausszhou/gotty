@@ -123,6 +123,7 @@ POST   /api/sessions/:id/signal    发送信号（SIGINT/SIGTERM/SIGKILL/SIGHUP/
 GET    /api/sessions/:id/screen    读取当前屏幕（?format=text|json|png；?part=scrollback&lines=N 读历史）
 POST   /api/sessions/:id/wait      等待屏幕状态（{"regex": "...", "timeout_ms": 30000, "quiet_ms": 0}）
 POST   /api/sessions/:id/keys      注入输入（{"input": "..."} | {"keys": [...]} | {"paste": "..."}）
+POST   /api/sessions/:id/paste-image 上传图片并注入服务端绝对路径（一次 1–32 张、总计 20 MiB）
 POST   /api/sessions/:id/mouse     鼠标事件（click/drag/scroll，支持 on_text 语义定位）
 GET    /api/sessions/:id/mouse     鼠标与括号粘贴模式状态
 GET    /api/title                  部署级页面标题（浏览器标签页；空 = 未设置）
@@ -233,6 +234,11 @@ gotty capture --format html --out screen.html -- sh -c 'printf "\033[31mRED\033[
   纯 `Ctrl+C` 也是复制，无选区则照常发送 SIGINT；
 - 粘贴：`Ctrl+Shift+V` / `Ctrl+V` / `Cmd+V` / 终端内右键（键盘粘贴走
   浏览器原生 paste 事件，局域网 http 同样可用）；
+- 粘贴图片：剪贴板里是图片（如截图）时，`Ctrl+V` / `Cmd+V` 会把它上传为
+  服务端临时文件，并把绝对路径作为一次 paste 注入当前会话。opencode 等
+  支持“粘贴图片路径”的程序会直接读取文件成为图片附件；一次最多 32 张、
+  总计 20 MiB。该能力需要 `--permit-write`（默认开启），且不会接管纯文本
+  粘贴；
 - OSC 52：终端内程序（vim `+clipboard`、tmux `set-clipboard on`、SSH
   会话）经 OSC 52 读写浏览器系统剪贴板；
 - 复制走 Clipboard API（HTTPS/localhost），不可用时回退 `execCommand`。
