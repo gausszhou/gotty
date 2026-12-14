@@ -14,6 +14,7 @@ import {
 } from './ws'
 import type { TermHandle, WSHooks, WSWrapper } from './ws'
 import { SessionChannel } from './session-channel'
+import { meanAbsDelta, type NetworkSnapshot } from './network'
 
 // 多路复用收发层:整个页面只有"一条" WebSocket 连接,连接内按 session id
 // 路由出 N 个逻辑会话通道(见 docs/design/ws-multiplex.md)。
@@ -58,6 +59,18 @@ class Multiplexer {
     private pendingPingAt: number | null = null
     // 自上次收到 Pong 以来已发出、尚未被回应的心跳数(存活判定,见 PONG_MISS_LIMIT)。
     private pingsSincePong = 0
+
+    // ── 网络信息统计(连接级,见 utils/network.ts)──────────────────────
+    // 字节数只累计应用层帧(路由头 + 载荷),不含 TCP/IP 头:这是能把
+    // "上下行流量"落在可解释口径上的最小成本做法,弹窗里也如实标注。
+    private bytesIn = 0
+    private bytesOut = 0
+    // rttSamples 是最近若干次 RTT(连接级 Ping/Pong),供抖动计算。
+    // 连接断开时清空:旧连接的抖动对"当前网络"没有意义。
+    private rttSamples: number[] = []
+    // probeIntervalMs 是 RTT 采样周期:默认恒等于心跳周期,网络信息弹窗
+    // 打开时由 setProbeInterval(1000) 临时加快;关窗后恢复。
+    private probeIntervalMs = PING_INTERVAL_MS
 
     // attach 绑定一条逻辑通道到会话 sid。确保底层 WS 已连接后注册通道并
     // 发送 Attach 帧;服务端回 AttachOK 时 resolve 出 WSWrapper(并触发
@@ -111,7 +124,9 @@ class Multiplexer {
     send(sid: string, type: number, payload?: string | Uint8Array): void {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
         try {
-            this.ws.send(encodeRoute(sid, type, payload))
+            const frame = encodeRoute(sid, type, payload)
+            this.bytesOut += frame.byteLength
+            this.ws.send(frame)
         } catch (err) {
             logger.warn('mux', 'send failed (sid=%s): %s', sid, err)
         }
@@ -172,6 +187,7 @@ class Multiplexer {
             logger.warn('mux', 'skip non-binary message (%s)', typeof data)
             return
         }
+        this.bytesIn += data.byteLength
         let decoded
         try {
             decoded = decodeRoute(new Uint8Array(data))
@@ -206,6 +222,10 @@ class Multiplexer {
         if (this.pendingPingAt === null) return
         const rtt = Math.round(performance.now() - this.pendingPingAt)
         this.pendingPingAt = null
+        // 只保留最近 20 个样本:抖动看的是"当前链路",太久远的历史反而
+        // 把一次网络切换抹平。
+        this.rttSamples.push(rtt)
+        if (this.rttSamples.length > 20) this.rttSamples.shift()
         for (const ch of this.channels.values()) ch.reportLatency(rtt)
     }
 
@@ -244,6 +264,9 @@ class Multiplexer {
     // 里的 `this.ws !== ws` 守卫丢弃。
     private teardown(message: string, code: number): void {
         this.clearPing()
+        // 旧连接的 RTT 采样不再代表"当前网络":清空,重连后重新积累。
+        // 累计字节数保留(页面级流量),断线重连不清零。
+        this.rttSamples = []
         this.connectPromise = null
         this.ws = null
         logger.info('mux', 'connection down code=%d msg=%s', code, message)
@@ -268,6 +291,32 @@ class Multiplexer {
         }
     }
 
+    // ── 网络信息(给网络信息弹窗)─────────────────────────────────────
+
+    // networkSnapshot 返回当前连接的网络统计快照。latency/jitter 只在
+    // 连接 OPEN 时给值:断开后展示"上次的延迟"会误导。
+    networkSnapshot(): NetworkSnapshot {
+        const connected = !!this.ws && this.ws.readyState === WebSocket.OPEN
+        const last = this.rttSamples.length ? this.rttSamples[this.rttSamples.length - 1] : null
+        return {
+            connected,
+            latencyMs: connected ? last : null,
+            jitterMs: connected ? meanAbsDelta(this.rttSamples) : null,
+            bytesIn: this.bytesIn,
+            bytesOut: this.bytesOut,
+            samples: this.rttSamples.length,
+        }
+    }
+
+    // setProbeInterval 调整 RTT 采样周期(毫秒,null 恢复默认)。弹窗打开时
+    // 调到 1s 让抖动有足够样本;关闭时恢复 5s,不额外占用带宽。
+    setProbeInterval(ms: number | null): void {
+        const next = ms == null ? PING_INTERVAL_MS : ms
+        if (next === this.probeIntervalMs) return
+        this.probeIntervalMs = next
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) this.startPing()
+    }
+
     private startPing(): void {
         this.clearPing()
         // 立即测一次延迟(不等首个周期),之后每 PING_INTERVAL_MS 心跳保活 + 刷新 RTT。
@@ -283,7 +332,7 @@ class Multiplexer {
             this.pingsSincePong++
             this.pendingPingAt = performance.now()
             this.send(CONN_LEVEL_SID, MSG_PING)
-        }, PING_INTERVAL_MS)
+        }, this.probeIntervalMs)
     }
 
     private clearPing(): void {

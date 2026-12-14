@@ -28,14 +28,16 @@
 
     <!-- 右侧:网络状态 + 分享 + 端口映射 + 设置(主题/语言收纳在设置弹窗内) -->
     <div class="tab-actions">
-      <div
+      <button
         v-if="latency != null"
+        type="button"
         class="net-status"
         :class="netClass"
         :title="t('tab.latency')"
+        @click="emit('network')"
       >
         {{ latency }}ms
-      </div>
+      </button>
       <button
         v-if="activeSessionId"
         class="icon-btn"
@@ -103,6 +105,8 @@ const emit = defineEmits<{
     (e: 'forwards'): void
     // 请求打开分享弹窗(只读观看链接,由 App 统一管理)
     (e: 'share'): void
+    // 点击延迟徽标:打开网络信息弹窗(由 App 统一管理)
+    (e: 'network'): void
     // 清单/存活状态已改变,请求上层重新拉取
     (e: 'changed'): void
 }>()
@@ -337,6 +341,8 @@ function stateClass(s: SessionInfo): string {
 }
 
 /* ── 网络状态(延迟,颜色分级) ── */
+/* 延迟徽标同时是网络信息入口:reset 掉 button 默认外观,只保留文字色
+   (net-good/fair/bad)与悬停背景,点击后由 App 打开网络信息弹窗。 */
 .net-status {
     display: flex;
     align-items: center;
@@ -344,9 +350,16 @@ function stateClass(s: SessionInfo): string {
     font-family: var(--font-mono);
     font-size: var(--font-size-sm);
     padding: 2px 8px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
     border-radius: var(--radius-sm);
     white-space: nowrap;
     flex: 0 0 auto;
+}
+
+.net-status:hover {
+    background: var(--hover-toolbar);
 }
 
 .net-good {

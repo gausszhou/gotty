@@ -48,6 +48,7 @@
 | [`0009-port-forwarding.md`](feat/0009-port-forwarding.md) | 端口映射:顶部栏抽屉维护「前端口 → 后端口」,纯 L4 转发 + 持久化 | 已实施(2026-12-08;2026-12-10 改右侧抽屉) |
 | [`0010-serve-background.md`](feat/0010-serve-background.md) | 后台运行:`gotty serve --background` 重新 exec 自身并脱离终端 | 已实施(2026-12-09) |
 | [`0011-session-list.md`](feat/0011-session-list.md) | 按设备的会话列表:`GET /api/sessions` + `gotty list`,只列本设备经 CLI 创建的存活会话 | 已实施(2026-12-11) |
+| [`0012-network-info.md`](feat/0012-network-info.md) | 网络信息:延迟徽标可点击,弹窗展示延迟 / 抖动 / 上下行速度与流量 | 已实施(2026-12-14) |
 
 ### 修复记录 — `docs/fix/`
 
