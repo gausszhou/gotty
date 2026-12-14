@@ -14,7 +14,11 @@
       @settings="settingsOpen = true"
       @forwards="forwardsOpen = true"
       @share="shareOpen = true"
+      @network="networkOpen = true"
     />
+
+    <!-- 网络信息弹窗:点击顶部延迟徽标打开(延迟/抖动/上下行速度/流量) -->
+    <NetworkInfoModal v-if="networkOpen" @close="networkOpen = false" />
 
     <!-- 分享弹窗:复制当前会话的只读观看链接 -->
     <ShareModal
@@ -81,6 +85,7 @@ import TerminalPane from './components/TerminalPane.vue'
 import SettingsDrawer from './components/SettingsDrawer.vue'
 import PortForwardingDrawer from './components/PortForwardingDrawer.vue'
 import ShareModal from './components/ShareModal.vue'
+import NetworkInfoModal from './components/NetworkInfoModal.vue'
 import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
 import { applyLang, currentLangPref, notifyLangChange, t, type LangPref } from './utils/i18n'
@@ -108,6 +113,8 @@ const settingsOpen = ref(false)
 const forwardsOpen = ref(false)
 // 分享弹窗可见性(右上角分享按钮打开,复制只读观看链接)
 const shareOpen = ref(false)
+// 网络信息弹窗可见性(点击顶部延迟徽标打开,数据来自连接级统计)
+const networkOpen = ref(false)
 
 // 主题切换:设置弹窗选择偏好,解析成实际主题 → 写 CSS 变量 → 广播给 xterm
 function onThemeSelect(pref: ThemePref) {
