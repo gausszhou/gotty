@@ -31,7 +31,16 @@
               :value="link"
               @focus="($event.target as HTMLInputElement).select()"
             />
-            <button class="share-copy" @click="copy">{{ copied ? t('share.copied') : t('share.copy') }}</button>
+            <button
+              class="share-copy"
+              :class="{ copied }"
+              :title="copied ? t('share.copied') : t('share.copy')"
+              :aria-label="copied ? t('share.copied') : t('share.copy')"
+              @click="copy"
+            >
+              <Check v-if="copied" :size="14" aria-hidden="true" />
+              <Copy v-else :size="14" aria-hidden="true" />
+            </button>
           </div>
 
           <p class="share-note">{{ t('share.note') }}</p>
@@ -44,6 +53,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Check, Copy } from 'lucide-vue-next'
 import { copyToClipboard } from '../utils/clipboard'
 import { t } from '../utils/i18n'
 
@@ -188,19 +198,30 @@ async function copy() {
     border-radius: 3px;
 }
 
+/* 复制链接是一个图标按钮(文字标签太长,把输入框挤窄):与输入框同高、
+   方形,图标本身承担"复制 / 已复制"的反馈。 */
 .share-copy {
     flex: none;
-    padding: 6px 12px;
-    font-size: 12px;
-    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    min-height: 30px;
+    padding: 0;
+    color: var(--fg-on-accent, #ffffff);
     background: var(--accent, #0e639c);
     border: none;
-    border-radius: 3px;
+    border-radius: var(--radius-sm, 3px);
     cursor: pointer;
 }
 
 .share-copy:hover {
     background: var(--accent-hover, #1177bb);
+}
+
+/* 已复制:换成对勾图标 + 成功色,标题同步为"已复制" */
+.share-copy.copied {
+    background: var(--term-ansi-green, #0dbc79);
 }
 
 .share-error {
