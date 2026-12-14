@@ -111,7 +111,34 @@ await thenable(() => main.evalJS(`!!document.querySelector('#share-link')`), 'sh
 const link = await main.evalJS(`document.querySelector('#share-link').value`)
 const wantPath = `#/watch/${sid}`
 if (!link.endsWith(wantPath)) fail(`share link = ${link}, want suffix ${wantPath}`)
-console.log(`PASS S0 share link: ${link}`)
+
+// 复制链接是图标按钮:没有文字标签,图标本身承担反馈(已复制 = 对勾)。
+const copyBefore = await main.evalJS(`(() => {
+  const b = document.querySelector('.share-copy')
+  return b ? { text: b.innerText.trim(), title: b.title, aria: b.getAttribute('aria-label'), svg: !!b.querySelector('svg') } : null
+})()`)
+if (!copyBefore) fail('share copy button missing')
+if (copyBefore.text) fail(`share copy button must be icon-only, got text ${JSON.stringify(copyBefore.text)}`)
+if (!copyBefore.svg) fail('share copy button must render an SVG icon')
+if (!copyBefore.title || !copyBefore.aria) fail(`share copy button needs title + aria-label: ${JSON.stringify(copyBefore)}`)
+
+// 桩掉 Clipboard API:headless 下没有剪贴板授权,这里只验"已复制"的图标反馈。
+await main.evalJS(
+  `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {}, readText: async () => '' } })`,
+)
+await main.evalJS(`document.querySelector('.share-copy').click()`)
+await thenable(
+  () => main.evalJS(`document.querySelector('.share-copy').classList.contains('copied')`),
+  'share copy feedback',
+)
+const copyAfter = await main.evalJS(`(() => {
+  const b = document.querySelector('.share-copy')
+  return { text: b.innerText.trim(), title: b.title, svg: !!b.querySelector('svg') }
+})()`)
+if (copyAfter.text) fail(`copied state must stay icon-only, got text ${JSON.stringify(copyAfter.text)}`)
+if (!copyAfter.svg) fail('copied state must still render an icon')
+if (copyAfter.title === copyBefore.title) fail('copied state must update its title/label')
+console.log(`PASS S0 share link: ${link} (icon-only copy button)`)
 
 // ── S1 第一个观众 ──
 async function openWatch(url = link) {
@@ -144,6 +171,15 @@ const red = await v1.viewer.evalJS(`(() => {
   return el ? getComputedStyle(el).color : ''
 })()`)
 if (red !== 'rgb(205, 49, 49)') fail(`ANSI red not rendered by the viewer (got ${JSON.stringify(red)})`)
+
+// 观看页顶栏的复制链接同样是图标按钮(无文字)。
+const watchCopy = await v1.viewer.evalJS(`(() => {
+  const b = document.querySelector('.watch-copy')
+  return b ? { text: b.innerText.trim(), title: b.title, svg: !!b.querySelector('svg') } : null
+})()`)
+if (!watchCopy) fail('watch page copy button missing')
+if (watchCopy.text) fail(`watch copy button must be icon-only, got text ${JSON.stringify(watchCopy.text)}`)
+if (!watchCopy.svg || !watchCopy.title) fail(`watch copy button must be an icon with a title: ${JSON.stringify(watchCopy)}`)
 
 const header = await v1.viewer.evalJS(`document.querySelector('.watch-bar')?.innerText || ''`)
 if (!header.includes('只读观看') && !header.includes('Read-only')) fail(`badge missing: ${header}`)

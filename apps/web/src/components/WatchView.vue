@@ -11,7 +11,16 @@
       <span class="watch-status">{{ statusText }}</span>
       <span v-if="cols > 0" class="watch-size" :title="t('watch.size')">{{ cols }}×{{ rows }}</span>
       <span class="watch-spacer"></span>
-      <button class="watch-btn" @click="copyLink">{{ copied ? t('share.copied') : t('watch.copyLink') }}</button>
+      <button
+        class="watch-btn watch-copy"
+        :class="{ copied }"
+        :title="copied ? t('share.copied') : t('watch.copyLink')"
+        :aria-label="copied ? t('share.copied') : t('watch.copyLink')"
+        @click="copyLink"
+      >
+        <Check v-if="copied" :size="14" aria-hidden="true" />
+        <Copy v-else :size="14" aria-hidden="true" />
+      </button>
       <a class="watch-btn watch-btn-link" href="#/">{{ t('watch.openOwn') }}</a>
     </header>
 
@@ -31,6 +40,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { Check, Copy } from 'lucide-vue-next'
 import Terminal from './Terminal.vue'
 import { probeSession } from '../utils/api'
 import { copyToClipboard } from '../utils/clipboard'
@@ -363,6 +373,18 @@ onBeforeUnmount(() => {
 
 .watch-btn:hover {
     background: var(--bg-hover, #37373d);
+}
+
+/* 复制链接是图标按钮:与旁边的文本按钮同高,图标兼作"已复制"反馈。 */
+.watch-copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 6px;
+}
+
+.watch-copy.copied {
+    color: var(--term-ansi-green, #0dbc79);
 }
 
 .watch-body {
