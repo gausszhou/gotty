@@ -34,7 +34,7 @@
 | `run <cmd> --size CxR` | `POST /api/sessions`(`width`/`height`) | ✅ 已有 |
 | `run --env/--cwd/--term/--shell/--scrollback` | 无(`terminal.Options.Env` 无 flag,仅全局) | 0005 §2.4 |
 | `kill` | `DELETE /api/sessions/{id}` | ✅ 已有 |
-| `list` | 无(设计上服务端不存清单,见 `CONTEXT.md`) | 需 ADR(不在 0005) |
+| `list` | `GET /api/sessions` + `gotty list`(设备作用域,见 0011) | ✅ 已实施(2026-12-11) |
 | `status`(pid/alive/exit code/size) | `GET /api/sessions/{id}`(缺 `exit_code`/`cols`/`rows`) | §2.8 |
 | `screenshot`(文本) | `GET /screen?format=text` | ✅ 已有 |
 | `screenshot --png` | `GET /screen?format=png`;像素级走 `capture --engine browser` | ✅ 已有 |
@@ -217,7 +217,9 @@
 4. **per-session `env`/`cwd`/`term`/`scrollback`** —— `createSessionRequest` 目前只有
    `id/command/args/width/height`;`terminal.Options.Env` 还没有 flag 入口 → 0005 §2.4。
 5. **服务端全量 `list` 端点** —— 与 `CONTEXT.md` 的"服务端不保存清单、清单是设备侧
-   唯一事实来源"直接冲突,**不在 0005**,需先写 ADR。
+   唯一事实来源"直接冲突。**2026-12-11 更新**:按设备作用域的列表已由
+   [ADR 0003](../adr/0003-device-scoped-session-list.md)/[0011](0011-session-list.md)
+   落地(只列本设备经 CLI 创建的存活会话);全量列出所有会话仍然不做。
 6. **daemon 自动拉起/自动退出** —— `tu` 的零配置来自"CLI 自动 spawn + Unix socket +
    8h 空闲退出";我们是常驻 HTTP 服务,换来的是**可远程、可多人共享**,不建议对齐
    → 0005 §5 记为搁置。
@@ -251,7 +253,7 @@
   叫 `mouse state` 的子命令,而是同级 `gotty cursor`;状态字段本身与 §2.1 一致。
 - **`scroll` 挂在 `mouse` 下**:实际形态 `gotty mouse scroll up|down`,与 §2.6 的子命令
   清单一致,但不是独立的 `gotty scroll`。
-- **`list` / daemon / `?1005`/`?1015`/SGR-pixel** 按 §5 保持不做。
+- **daemon / `?1005`/`?1015`/SGR-pixel** 按 §5 保持不做;`list` 已于 2026-12-11 以设备作用域落地(0011),全量列表仍不做。
 
 ### 6.3 验收(2026-11-03 补齐)
 
