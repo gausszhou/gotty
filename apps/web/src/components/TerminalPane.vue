@@ -359,10 +359,10 @@ onBeforeUnmount(() => {
 .image-paste-notice {
     position: absolute;
     left: 50%;
-    bottom: 14px;
+    bottom: var(--gap-lg);
     transform: translateX(-50%);
-    max-width: min(70%, 560px);
-    padding: 6px 12px;
+    max-width: 70%;
+    padding: var(--gap-sm) var(--gap-lg);
     background: var(--bg-dialog);
     border: 1px solid var(--border-dialog);
     border-radius: var(--radius-sm);
@@ -372,7 +372,7 @@ onBeforeUnmount(() => {
     font-size: var(--font-size-sm);
     line-height: 1.4;
     pointer-events: none;
-    z-index: 5;
+    z-index: var(--z-notice);
 }
 
 .image-paste-notice--error {

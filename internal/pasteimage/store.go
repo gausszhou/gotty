@@ -1,4 +1,7 @@
-package api
+// Package pasteimage stores browser-pasted images as bounded temporary files
+// and formats their paths for path-aware TUIs. It is infrastructure behind the
+// HTTP handler in internal/api, not part of the HTTP contract itself.
+package pasteimage
 
 import (
 	"errors"
@@ -17,18 +20,19 @@ const (
 	defaultPasteImageBytes = 128 << 20
 )
 
-var errPasteImageTooLarge = errors.New("image exceeds paste store capacity")
+// ErrImageTooLarge reports that a single image exceeds the store capacity.
+var ErrImageTooLarge = errors.New("image exceeds paste store capacity")
 
 type storedPasteImage struct {
 	path string
 	size int64
 }
 
-// pasteImageStore is the FIFO temp-file store behind POST
+// Store is the FIFO temp-file store behind POST
 // /api/sessions/{id}/paste-image (docs/feat/0013 §2.3). It is safe for
 // concurrent use; the directory is created lazily so deployments that never
 // paste an image leave no temp directory behind.
-type pasteImageStore struct {
+type Store struct {
 	mu       sync.Mutex
 	dir      string
 	files    []storedPasteImage
@@ -37,19 +41,20 @@ type pasteImageStore struct {
 	maxBytes int64
 }
 
-func newPasteImageStore() *pasteImageStore {
-	return &pasteImageStore{
+// NewStore creates an empty store with the default retention limits.
+func NewStore() *Store {
+	return &Store{
 		maxFiles: defaultPasteImageFiles,
 		maxBytes: defaultPasteImageBytes,
 	}
 }
 
-// save writes data into a fresh 0600 file and returns its absolute path. The
+// Save writes data into a fresh 0600 file and returns its absolute path. The
 // oldest files are evicted first, so a new paste is never refused in favour
 // of stale ones.
-func (s *pasteImageStore) save(data []byte, ext string) (string, error) {
+func (s *Store) Save(data []byte, ext string) (string, error) {
 	if s.maxBytes > 0 && int64(len(data)) > s.maxBytes {
-		return "", errPasteImageTooLarge
+		return "", ErrImageTooLarge
 	}
 
 	s.mu.Lock()
@@ -96,16 +101,20 @@ func (s *pasteImageStore) save(data []byte, ext string) (string, error) {
 	return name, nil
 }
 
-func (s *pasteImageStore) removeAtLocked(i int) {
+func (s *Store) removeAtLocked(i int) {
 	stored := s.files[i]
 	s.files = append(s.files[:i], s.files[i+1:]...)
+	s.removeLocked(stored)
+}
+
+func (s *Store) removeLocked(stored storedPasteImage) {
 	s.total -= stored.size
 	_ = os.Remove(stored.path)
 }
 
-// discard removes files from a request whose path paste failed, so a failed
+// Discard removes files from a request whose path paste failed, so a failed
 // call does not leave unreferenced files behind.
-func (s *pasteImageStore) discard(paths []string) {
+func (s *Store) Discard(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
@@ -119,8 +128,7 @@ func (s *pasteImageStore) discard(paths []string) {
 	kept := s.files[:0]
 	for _, stored := range s.files {
 		if _, ok := remove[stored.path]; ok {
-			s.total -= stored.size
-			_ = os.Remove(stored.path)
+			s.removeLocked(stored)
 			continue
 		}
 		kept = append(kept, stored)
@@ -128,9 +136,9 @@ func (s *pasteImageStore) discard(paths []string) {
 	s.files = kept
 }
 
-// close removes the store directory. It is called when the server exits; the
+// Close removes the store directory. It is called when the server exits; the
 // next save lazily creates a new directory.
-func (s *pasteImageStore) close() error {
+func (s *Store) Close() error {
 	s.mu.Lock()
 	dir := s.dir
 	s.dir = ""

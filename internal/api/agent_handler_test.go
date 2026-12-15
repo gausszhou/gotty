@@ -42,7 +42,7 @@ func newAgentTestServer(t *testing.T, mirror bool, permitWrite bool) (*httptest.
 	}
 	ts := httptest.NewServer(srv.setupHandlers())
 	t.Cleanup(ts.Close)
-	t.Cleanup(func() { _ = srv.pasteImages.close() })
+	t.Cleanup(func() { _ = srv.pasteImages.Close() })
 	return ts, manager
 }
 

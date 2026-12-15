@@ -1,14 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"runtime"
-	"strings"
+
+	"github.com/gausszhou/gotty/internal/pasteimage"
 )
 
 const (
@@ -84,7 +83,7 @@ func (server *Server) handlePasteImages(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("image %d: empty data", i))
 			return
 		}
-		ext, ok := sniffPastedImage(raw)
+		ext, ok := pasteimage.Sniff(raw)
 		if !ok {
 			writeError(w, http.StatusBadRequest,
 				fmt.Sprintf("image %d: unsupported image format", i))
@@ -107,10 +106,10 @@ func (server *Server) handlePasteImages(w http.ResponseWriter, r *http.Request) 
 
 	paths := make([]string, 0, len(images))
 	for _, image := range images {
-		path, err := server.pasteImages.save(image.data, image.ext)
+		path, err := server.pasteImages.Save(image.data, image.ext)
 		if err != nil {
-			server.pasteImages.discard(paths)
-			if errors.Is(err, errPasteImageTooLarge) {
+			server.pasteImages.Discard(paths)
+			if errors.Is(err, pasteimage.ErrImageTooLarge) {
 				writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 				return
 			}
@@ -121,9 +120,9 @@ func (server *Server) handlePasteImages(w http.ResponseWriter, r *http.Request) 
 		paths = append(paths, path)
 	}
 
-	written, err := sess.Paste(pastedImageText(paths), false)
+	written, err := sess.Paste(pasteimage.PathsText(paths), false)
 	if err != nil {
-		server.pasteImages.discard(paths)
+		server.pasteImages.Discard(paths)
 		writeInputError(w, sess, err)
 		return
 	}
@@ -133,55 +132,4 @@ func (server *Server) handlePasteImages(w http.ResponseWriter, r *http.Request) 
 		Written:   written,
 		Bracketed: sess.BracketedPaste(),
 	})
-}
-
-// sniffPastedImage recognizes the formats opencode can attach. It returns the
-// extension used for the temp file; the bytes themselves are stored verbatim
-// and are never decoded by the server.
-func sniffPastedImage(data []byte) (ext string, ok bool) {
-	switch {
-	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
-		return ".png", true
-	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
-		return ".jpg", true
-	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
-		return ".gif", true
-	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		return ".webp", true
-	case len(data) >= 12 && string(data[4:8]) == "ftyp" &&
-		(string(data[8:12]) == "avif" || string(data[8:12]) == "avis"):
-		return ".avif", true
-	default:
-		return "", false
-	}
-}
-
-// pastedImageText formats paths as one pasted text block. Paths are always
-// quoted because the temp directory can contain spaces; opencode strips the
-// quotes and, on Unix, honors backslash escapes inside them. On Windows paths
-// keep their backslashes (opencode does not unescape there) and cannot contain
-// a double quote.
-func pastedImageText(paths []string) string {
-	quoted := make([]string, len(paths))
-	for i, path := range paths {
-		quoted[i] = quotePastedPath(path)
-	}
-	return strings.Join(quoted, " ")
-}
-
-func quotePastedPath(path string) string {
-	if runtime.GOOS == "windows" {
-		return `"` + path + `"`
-	}
-	var b strings.Builder
-	b.Grow(len(path) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(path); i++ {
-		if path[i] == '\\' || path[i] == '"' {
-			b.WriteByte('\\')
-		}
-		b.WriteByte(path[i])
-	}
-	b.WriteByte('"')
-	return b.String()
 }

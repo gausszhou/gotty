@@ -100,6 +100,7 @@
     --gap-sm: 6px;
     --gap-md: 8px;
     --gap-lg: 10px;
+    --z-notice: 5;           /* 终端内短暂状态提示:高于内容,低于断开浮层 */
     --transition-fast: 0.1s;  /* VSCode 页签是 background-color 100ms linear */
 }
 

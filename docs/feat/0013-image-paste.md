@@ -119,28 +119,35 @@ SSH 工作，因此先做这条。
 | 名称 | 位置 | 说明 |
 |---|---|---|
 | `POST /api/sessions/{id}/paste-image` | `internal/api/image_paste_handler.go` | 图片上传 + 路径粘贴 |
-| `pasteImageStore` | `internal/api/image_store.go` | 有界临时文件存储（FIFO、回滚、关闭清理） |
-| `sniffPastedImage` | 同上 | 按字节识别 png/jpeg/gif/webp/avif |
+| `pasteimage.Store` | `internal/pasteimage/store.go` | 有界临时文件存储（FIFO、回滚、关闭清理） |
+| `pasteimage.Sniff` / `PathsText` | `internal/pasteimage/path.go` | 按字节识别 png/jpeg/gif/webp/avif；路径文本引用 |
 | `pasteImages` | `apps/web/src/utils/api.ts` | 浏览器上传封装 |
 | `clipboardImageFiles / validatePastedImages / fileToBase64` | `apps/web/src/utils/image-paste.ts` | 剪贴板图片采集、预算校验、base64 |
 | `sessionId` prop / `image-paste` 事件 | `Terminal.vue` / `TerminalPane.vue` | 粘贴接管与状态浮层 |
 | `image.*` | `apps/web/src/utils/i18n.ts` | 中英文案 |
+| `--z-notice` | `apps/web/src/style/index.css` | 终端内状态提示层级 token |
 
 ## 4. 涉及文件
 
 | 文件 | 改动 |
 |---|---|
-| `internal/api/image_store.go`（新） | 临时文件存储：惰性目录、上限、FIFO、回滚、关闭 |
-| `internal/api/image_paste_handler.go`（新） | 路由处理、格式嗅探、路径引用、注入 PTY |
+| `internal/pasteimage/store.go`（新） | 临时文件存储：惰性目录、上限、FIFO、回滚、关闭 |
+| `internal/pasteimage/path.go`（新） | 格式嗅探与路径文本引用 |
+| `internal/pasteimage/store_test.go` / `path_test.go`（新） | 存储、嗅探、路径引用单测 |
+| `internal/api/image_paste_handler.go`（新） | HTTP 路由、校验、注入 PTY |
 | `internal/api/server.go` | 注册路由，Server 持有 store，Run 退出时清理 |
-| `internal/api/image_paste_test.go`（新） | 存储 / 嗅探 / 接口 / 括号粘贴 / 权限 / 限额测试 |
+| `internal/api/image_paste_test.go`（新） | 接口 / 括号粘贴 / 权限 / 限额测试 |
+| `internal/api/agent_handler_test.go` | 测试服务器关闭时清理图片临时目录 |
+| `internal/api/agent_paste_test.go` | 会话测试 helper 参数化，供图片粘贴用例复用 |
 | `apps/web/src/utils/image-paste.ts`（新） | 剪贴板图片过滤、校验、base64 |
 | `apps/web/src/utils/api.ts` | `pasteImages` 请求封装 |
 | `apps/web/src/components/Terminal.vue` | 捕获 image paste，上传 |
 | `apps/web/src/components/TerminalPane.vue` | 传 `sessionId`，显示状态浮层 |
 | `apps/web/src/utils/i18n.ts` | `image.*` 中英文案 |
+| `apps/web/src/style/index.css` | 增加终端内状态提示的 z-index token |
 | `apps/docs/guide/usage.md` | 接口列表与"复制与粘贴"补图片粘贴 |
 | `README.md` / `README.zh-CN.md` | 特性列表与 REST API 补图片粘贴 |
+| `docs/feat/index.md` | 特性索引补 0013 |
 | `scripts/e2e/image-paste.mjs`（新） | 浏览器级 e2e：图片 paste 被接管 + 路径进入会话 + 纯文本不回归 |
 
 ## 5. 测试与验收
@@ -158,9 +165,10 @@ SSH 工作，因此先做这条。
 ## 6. 实施记录
 
 - 分支：`master`（直接提交）。
-- 后端：新增 `image_store.go`（有界 FIFO 存储，默认 64 文件 / 128 MiB，
-  `discard` 回滚与 `close` 清理）与 `image_paste_handler.go`（
-  `POST /api/sessions/{id}/paste-image`）；`server.go` 注册路由并在
+- 后端：新增 `internal/pasteimage` 包的 `Store`（有界 FIFO 存储，默认 64
+  文件 / 128 MiB，`Discard` 回滚与 `Close` 清理）及 `Sniff` / `PathsText`；
+  `internal/api/image_paste_handler.go` 只保留 HTTP 路由、请求校验与
+  `POST /api/sessions/{id}/paste-image` 注入；`server.go` 注册路由并在
   `Run` 退出时清理。路径统一用双引号包裹，Unix 下转义反斜杠/引号，Windows
   保留反斜杠，符合 opencode 的 `normalizePastedFilepath` /
   `parsePastedFilepaths` 规则。
@@ -183,3 +191,8 @@ SSH 工作，因此先做这条。
   前端只接管 `image/*` 剪贴板文件（去掉空 MIME + 扩展名回退）；保存与注入
   加互斥，消除并发下在途文件被回收的窗口；README 范围与两处无关的 EOF
   换行变化一并收敛。
+- 标准复审后修正（2026-12-15）：临时文件存储、格式嗅探与路径引用移入
+  `internal/pasteimage`，让 `api/` 保持薄协议层；状态浮层间距改用现有
+  `--gap-*` token，并新增 `--z-notice`；图片测试复用已有的
+  `pstPasteDoJSON` / `pstPasteSessionSized`，删除 `imgPasteDo` /
+  `imgPasteSession`；`Store` 的两处删除逻辑合并为 `removeLocked`。

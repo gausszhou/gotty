@@ -1,4 +1,4 @@
-package api
+package pasteimage
 
 import (
 	"os"
@@ -8,12 +8,12 @@ import (
 )
 
 func TestPasteImageStoreIsBoundedAndCleansUp(t *testing.T) {
-	store := newPasteImageStore()
+	store := NewStore()
 	store.maxFiles = 2
 	store.maxBytes = 1000
-	t.Cleanup(func() { _ = store.close() })
+	t.Cleanup(func() { _ = store.Close() })
 
-	p1, err := store.save([]byte("one"), ".png")
+	p1, err := store.Save([]byte("one"), ".png")
 	if err != nil {
 		t.Fatalf("save first: %s", err)
 	}
@@ -33,11 +33,11 @@ func TestPasteImageStoreIsBoundedAndCleansUp(t *testing.T) {
 		}
 	}
 
-	if _, err := store.save([]byte("two"), ".jpg"); err != nil {
+	if _, err := store.Save([]byte("two"), ".jpg"); err != nil {
 		t.Fatalf("save second: %s", err)
 	}
 	// A third file evicts the oldest, keeping recent pastes readable.
-	p3, err := store.save([]byte("three"), ".gif")
+	p3, err := store.Save([]byte("three"), ".gif")
 	if err != nil {
 		t.Fatalf("save third: %s", err)
 	}
@@ -49,7 +49,7 @@ func TestPasteImageStoreIsBoundedAndCleansUp(t *testing.T) {
 	}
 
 	dir := store.dir
-	if err := store.close(); err != nil {
+	if err := store.Close(); err != nil {
 		t.Fatalf("close: %s", err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -58,16 +58,16 @@ func TestPasteImageStoreIsBoundedAndCleansUp(t *testing.T) {
 }
 
 func TestPasteImageStoreEvictsByBytes(t *testing.T) {
-	store := newPasteImageStore()
+	store := NewStore()
 	store.maxFiles = 10
 	store.maxBytes = 10
-	t.Cleanup(func() { _ = store.close() })
+	t.Cleanup(func() { _ = store.Close() })
 
-	p1, err := store.save([]byte("123456"), ".png")
+	p1, err := store.Save([]byte("123456"), ".png")
 	if err != nil {
 		t.Fatalf("save first: %s", err)
 	}
-	p2, err := store.save([]byte("abcdef"), ".png")
+	p2, err := store.Save([]byte("abcdef"), ".png")
 	if err != nil {
 		t.Fatalf("save second: %s", err)
 	}
@@ -77,28 +77,28 @@ func TestPasteImageStoreEvictsByBytes(t *testing.T) {
 	if data, err := os.ReadFile(p2); err != nil || string(data) != "abcdef" {
 		t.Fatalf("second file: data=%q err=%v", data, err)
 	}
-	if _, err := store.save(make([]byte, 11), ".png"); err != errPasteImageTooLarge {
-		t.Fatalf("oversize save error = %v, want %v", err, errPasteImageTooLarge)
+	if _, err := store.Save(make([]byte, 11), ".png"); err != ErrImageTooLarge {
+		t.Fatalf("oversize save error = %v, want %v", err, ErrImageTooLarge)
 	}
 }
 
 func TestPasteImageStoreDiscardRemovesFiles(t *testing.T) {
-	store := newPasteImageStore()
-	t.Cleanup(func() { _ = store.close() })
-	p1, err := store.save([]byte("a"), ".png")
+	store := NewStore()
+	t.Cleanup(func() { _ = store.Close() })
+	p1, err := store.Save([]byte("a"), ".png")
 	if err != nil {
 		t.Fatalf("save: %s", err)
 	}
-	p2, err := store.save([]byte("b"), ".png")
+	p2, err := store.Save([]byte("b"), ".png")
 	if err != nil {
 		t.Fatalf("save: %s", err)
 	}
-	store.discard([]string{p1})
+	store.Discard([]string{p1})
 	if _, err := os.Stat(p1); !os.IsNotExist(err) {
 		t.Fatalf("discarded file still exists: err=%v", err)
 	}
 	if _, err := os.Stat(p2); err != nil {
 		t.Fatalf("kept file missing: %s", err)
 	}
-	_ = store.close()
+	_ = store.Close()
 }

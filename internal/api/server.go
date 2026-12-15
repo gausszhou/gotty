@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/gausszhou/gotty/internal/forward"
+	"github.com/gausszhou/gotty/internal/pasteimage"
 	"github.com/gausszhou/gotty/internal/session"
 	"github.com/gausszhou/gotty/internal/utils"
 )
@@ -42,7 +43,7 @@ type Server struct {
 	// pasteImages owns the bounded temp files behind POST
 	// /api/sessions/{id}/paste-image (docs/feat/0013). Its directory is
 	// created lazily, so deployments that never paste an image write nothing.
-	pasteImages *pasteImageStore
+	pasteImages *pasteimage.Store
 	// pasteMu serializes the save → inject step of image paste. Without it a
 	// concurrent request can FIFO-evict this request's freshly saved files
 	// between save and Session.Paste (docs/feat/0013 §2.3).
@@ -115,7 +116,7 @@ func New(manager *session.Manager, options *Options) (*Server, error) {
 		titleStore:      NewTitleStore(options.TitleFile),
 		forwards:        forwards,
 		listenAddress:   listenAddress,
-		pasteImages:     newPasteImageStore(),
+		pasteImages:     pasteimage.NewStore(),
 		wsOriginMatcher: originMatcher,
 		waitSem:         make(chan struct{}, maxConcurrentWaits),
 	}, nil
@@ -140,7 +141,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 		defer server.forwards.Close()
 	}
 
-	defer func() { _ = server.pasteImages.close() }()
+	defer func() { _ = server.pasteImages.Close() }()
 
 	srv := &http.Server{
 		Handler: server.setupHandlers(),

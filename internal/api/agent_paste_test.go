@@ -98,6 +98,12 @@ func pstPasteDoJSON(t *testing.T, method, url string, body, out interface{}) int
 // 尺寸固定是为了让越界/坐标断言有确定边界;销毁是为了不留下 30s 的 sleep
 // 子进程——manager 的 sweep 在测试里没有启动(见 newAgentTestServer 注释)。
 func pstPasteSession(t *testing.T, ts *httptest.Server, shell string) string {
+	return pstPasteSessionSized(t, ts, shell, 40, 10)
+}
+
+// pstPasteSessionSized 与 pstPasteSession 相同,但允许调用方指定几何;
+// 粘贴图片的用例需要更宽的行来避免路径回显折行。
+func pstPasteSessionSized(t *testing.T, ts *httptest.Server, shell string, width, height int) string {
 	t.Helper()
 	var created struct {
 		ID string `json:"id"`
@@ -105,8 +111,8 @@ func pstPasteSession(t *testing.T, ts *httptest.Server, shell string) string {
 	status := pstPasteDoJSON(t, http.MethodPost, ts.URL+"/api/sessions", map[string]interface{}{
 		"command": "sh",
 		"args":    []string{"-c", shell},
-		"width":   40,
-		"height":  10,
+		"width":   width,
+		"height":  height,
 	}, &created)
 	if status != http.StatusCreated {
 		t.Fatalf("create session with %q: status %d", shell, status)
