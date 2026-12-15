@@ -46,11 +46,13 @@ import { probeSession } from '../utils/api'
 import { copyToClipboard } from '../utils/clipboard'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
+import { applyThemeOverride, clearThemeOverride, type Theme } from '../utils/theme'
 
 // 与服务端 internal/terminal/protocol.go 的帧类型保持一致(S→C)。
 const FRAME_OUTPUT = '1'.charCodeAt(0)
 const FRAME_TITLE = '3'.charCodeAt(0)
 const FRAME_GEOMETRY = 'G'.charCodeAt(0)
+const FRAME_THEME = 'T'.charCodeAt(0)
 
 interface ViewerGeometry {
     cols: number
@@ -172,6 +174,13 @@ function handleFrame(frame: Uint8Array) {
                 logger.warn('watch', 'bad geometry frame: %s', err)
             }
             break
+        case FRAME_THEME: {
+            const next = new TextDecoder().decode(payload)
+            if (next === 'dark' || next === 'light') {
+                applyThemeOverride(next as Theme)
+            }
+            break
+        }
         default:
             // 4(preferences)/6(replay done)等:观看页没有上行输入,无需处理。
             break
@@ -286,6 +295,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('resize', scheduleFit)
     ws?.close()
     ws = null
+    clearThemeOverride()
     document.title = 'GoTTY'
 })
 </script>

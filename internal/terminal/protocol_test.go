@@ -40,6 +40,13 @@ func TestEncodeReconnect(t *testing.T) {
 	}
 }
 
+func TestEncodeTheme(t *testing.T) {
+	frame := EncodeTheme("light")
+	if len(frame) != 6 || frame[0] != Theme || string(frame[1:]) != "light" {
+		t.Fatalf("unexpected theme frame: %q", frame)
+	}
+}
+
 func TestEncodeReplayDone(t *testing.T) {
 	frame := EncodeReplayDone()
 	if len(frame) != 1 || frame[0] != SetReplayDone {
@@ -58,6 +65,7 @@ func TestDecodeClientFrame(t *testing.T) {
 		{"input", []byte{Input, 'a', 'b'}, Input, []byte{'a', 'b'}, false},
 		{"ping", []byte{Ping}, Ping, nil, false},
 		{"resize", []byte{ResizeTerminal, '{', '}'}, ResizeTerminal, []byte{'{', '}'}, false},
+		{"theme", []byte{Theme, 'l', 'i', 'g', 'h', 't'}, Theme, []byte("light"), false},
 		{"empty", []byte{}, 0, nil, true},
 		{"unknown type", []byte{'x'}, 0, nil, true},
 	}

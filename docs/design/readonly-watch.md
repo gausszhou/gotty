@@ -31,6 +31,10 @@
   本版本不提供),附隐私提示:链接即能力,画面可能含密钥。
 - 观看页是独立路由,没有 TabBar/会话清单/status 轮询:顶部一条只读状态栏
   (只读徽标、标题、连接状态、终端尺寸、复制链接(图标按钮,Copy/Check)、打开我的终端),下面是终端。
+- 观看页主题跟随源页面:附着页面在附着/重连和每次切换主题时发 `'T'` Theme
+  帧(当前生效的 `dark`/`light`),服务端存到会话并广播给所有 viewer;新观众
+  在 init 握手(标题→几何→主题→重放)中拿到。观看页只临时覆盖本地渲染,
+  不写观众 localStorage,离开观看页恢复观众自己的主题偏好。
 - 浏览器不发 `ResizeTerminal`;窗口变化只缩放本地字号(整屏始终可见)。
 - 状态机:`connecting → live`;断线 `reconnecting`(指数退避 0.5s→5s,重连后
   重新走 init + 重放);**会话销毁或进程自行退出 → `ended`**(服务端分别以
@@ -47,8 +51,10 @@
   重复发"。
 - 每个 viewer 一个 64 chunk 缓冲;缓冲满即丢弃该 viewer(客户端重连后拿新的
   重放快照),绝不让慢速观众阻塞唯一的 PTY pump。
-- `Session.ServeViewer` 写入顺序:标题 → 几何(`'G'`)→ 重放尾部 → replay-done
-  → 实时字节;注册与快照在同一把锁内完成,无重复/丢失。
+- `Session.ServeViewer` 写入顺序:标题 → 几何(`'G'`)→ 主题(`'T'`,有则发)
+  → 重放尾部 → replay-done → 实时字节;注册与快照在同一把锁内完成,无重复/丢失。
+- 驱动页面主题变化经附着通道的 `'T'` 帧进入 `Session.SetViewerTheme`,与几何
+  一样向所有 viewer 广播;只影响观看页渲染,不写 PTY。
 - 驱动者 resize(`Session.Resize` 或 attach 的 `ResizeTerminal`)走
   `resizeTerminal`:PTY → 镜像网格 → **向所有 viewer 广播新的 `'G'` 帧**;
   观看页随之重排,不会停留在旧几何。
@@ -68,6 +74,7 @@
 | `apps/web/src/components/ShareModal.vue` | 分享弹窗与链接复制 |
 | `apps/web/src/components/WatchView.vue` | 观看页:WS 帧分发 + 状态机 + 字号自适应 |
 | `apps/web/src/components/Terminal.vue` | `mode="watch"`:复用主题/WebGL/图片 addon,但 `disableStdin`、不挂剪贴板 addon(避免被观看程序写观众剪贴板)、不自动 fit;`fitToGeometry()` 只改本地字号与几何 |
+| `apps/web/src/utils/theme.ts` | `applyThemeOverride` / `clearThemeOverride`:观看页临时覆盖主题但不改 localStorage;覆盖期间忽略系统主题变化 |
 | `apps/web/src/main.ts` | `#/watch/:sid` 路由;RouterView 按 fullPath 设 key(同组件换参重建) |
 | `apps/web/src/utils/clipboard.ts` | `copyToClipboard` 返回成功与否,供"已复制"反馈 |
 
@@ -88,3 +95,5 @@
   与 attach 共存不抢占。
 - `scripts/e2e/watch-share.mjs`:分享链接、双观众、ANSI 颜色渲染、观众改视口
   不改会话几何、销毁后结束态。
+- 主题同步:session 级 `TestViewerReceivesThemeInitAndUpdate` 与 API 级
+  `TestViewerThemeSyncsFromDriver`(广播 + 后加入观众 init 带主题)。

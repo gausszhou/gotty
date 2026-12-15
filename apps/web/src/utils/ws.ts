@@ -15,6 +15,7 @@ const MSG_PING = 0x32 // '2'
 const MSG_RESIZE = 0x33 // '3'
 const MSG_ATTACH = 0x41 // 'A'
 const MSG_CAPTURE_RESULT = 0x63 // 'c'  —— 对 CaptureRequest 的应答(JSON + base64 PNG)
+const MSG_THEME = 0x54 // 'T'  —— 驱动页面上报/观看页接收的当前生效主题("dark"/"light")
 const MSG_DETACH = 0x44 // 'D'
 
 // 服务端(→客户端):输出 / 心跳回应 / 窗口标题 / 偏好 / 重连秒数 / 握手完成 /
@@ -184,6 +185,7 @@ export {
     MSG_EVENT,
     MSG_CAPTURE_REQUEST,
     MSG_CAPTURE_RESULT,
+    MSG_THEME,
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
     ROUTE_SESSION_ID_LEN,

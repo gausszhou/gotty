@@ -92,6 +92,8 @@ func viewerExpectInit(t *testing.T, conn *websocket.Conn) string {
 			replay.Write(payload)
 		case terminal.SetReplayDone:
 			return replay.String()
+		case terminal.Theme:
+			// Optional init frame when the driver already reported a theme.
 		default:
 			t.Fatalf("unexpected viewer init frame type %q", typ)
 		}
@@ -286,5 +288,58 @@ func TestViewerClosedWithDestroyedStatus(t *testing.T) {
 	}
 	if !strings.Contains(text, "session destroyed") {
 		t.Fatalf("close reason = %q, want it to mention session destroyed", text)
+	}
+}
+
+// TestViewerThemeSyncsFromDriver keeps the shared watch page visually in sync
+// with the source page: the attached browser reports its effective theme over
+// its session channel, the server pushes it to current viewers, and a viewer
+// joining later gets it in the init handshake.
+func TestViewerThemeSyncsFromDriver(t *testing.T) {
+	ts, _ := newAgentTestServer(t, false, true)
+	id := createAgentSession(t, ts, "read a; sleep 30")
+
+	browser := dialMultiplex(t, ts)
+	defer browser.CloseNow()
+	sendRoute(t, browser, id, terminal.Attach, nil)
+	if _, msg := readRoute(t, browser); msg.Type != terminal.AttachOK {
+		t.Fatalf("unexpected attach answer %q", msg.Type)
+	}
+	readRouteUntil(t, browser, terminal.SetReplayDone)
+
+	viewer := viewerDial(t, ts, id)
+	defer viewer.CloseNow()
+	viewerExpectInit(t, viewer)
+
+	sendRoute(t, browser, id, terminal.Theme, []byte("light"))
+	deadline := time.Now().Add(5 * time.Second)
+	gotTheme := false
+	for time.Now().Before(deadline) {
+		typ, payload := viewerReadFrame(t, viewer)
+		if typ == terminal.Output {
+			continue
+		}
+		if typ != terminal.Theme || string(payload) != "light" {
+			t.Fatalf("frame = %q %q, want Theme light", string([]byte{typ}), payload)
+		}
+		gotTheme = true
+		break
+	}
+	if !gotTheme {
+		t.Fatal("viewer never received the driver's theme update")
+	}
+
+	// A viewer that connects after the theme was reported gets it before
+	// replay, so it never flashes the wrong theme.
+	late := viewerDial(t, ts, id)
+	defer late.CloseNow()
+	if typ, _ := viewerReadFrame(t, late); typ != terminal.SetWindowTitle {
+		t.Fatalf("first late frame = %q, want SetWindowTitle", typ)
+	}
+	if typ, _ := viewerReadFrame(t, late); typ != terminal.ViewerGeometry {
+		t.Fatalf("second late frame = %q, want ViewerGeometry", typ)
+	}
+	if typ, payload := viewerReadFrame(t, late); typ != terminal.Theme || string(payload) != "light" {
+		t.Fatalf("late viewer theme frame = %q %q, want Theme light", string([]byte{typ}), payload)
 	}
 }

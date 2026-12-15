@@ -345,3 +345,64 @@ func TestViewerReceivesGeometryOnResize(t *testing.T) {
 		t.Fatalf("geometry after resize = %dx%d, want 100x40", geom.Cols, geom.Rows)
 	}
 }
+
+// TestViewerReceivesThemeInitAndUpdate verifies that the driver page's theme
+// is part of the viewer init handshake and is broadcast live when it changes,
+// so the watch page matches the source page instead of using the viewer's
+// own browser preference.
+func TestViewerReceivesThemeInitAndUpdate(t *testing.T) {
+	factory, _ := stubFactory()
+	m := NewManager(WithTerminalFactory(factory))
+	sess, err := m.Create("mock", nil)
+	if err != nil {
+		t.Fatalf("failed to create session: %s", err)
+	}
+
+	// Invalid values must not be stored or sent.
+	sess.SetViewerTheme("bogus")
+	sess.SetViewerTheme("light")
+
+	conn := newViewerRecordingConn()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = sess.ServeViewer(ctx, conn, ViewerOptions{}) }()
+	waitViewerCount(t, sess, 1)
+
+	for _, want := range []byte{terminal.SetWindowTitle, terminal.ViewerGeometry, terminal.Theme} {
+		frame := nextViewerFrame(t, conn.ch)
+		if frame[0] != want {
+			t.Fatalf("init frame = %q, want type %q", frame[:1], want)
+		}
+		if want == terminal.Theme && string(frame[1:]) != "light" {
+			t.Fatalf("init theme = %q, want light", frame[1:])
+		}
+	}
+	for {
+		frame := nextViewerFrame(t, conn.ch)
+		if frame[0] == terminal.SetReplayDone {
+			break
+		}
+		if frame[0] != terminal.Output {
+			t.Fatalf("unexpected init frame %q", frame[:1])
+		}
+	}
+
+	sess.SetViewerTheme("dark")
+	frame := nextViewerFrame(t, conn.ch)
+	if frame[0] != terminal.Theme || string(frame[1:]) != "dark" {
+		t.Fatalf("theme update frame = %q, want dark", frame)
+	}
+
+	// Re-setting the same theme is a no-op (no duplicate frame).
+	sess.SetViewerTheme("dark")
+	// An invalid update is ignored, so the next frame is still dark.
+	sess.SetViewerTheme("nope")
+	sess.SetViewerTheme("light")
+	frame = nextViewerFrame(t, conn.ch)
+	if frame[0] != terminal.Theme || string(frame[1:]) != "light" {
+		t.Fatalf("theme update frame = %q, want light", frame)
+	}
+
+	cancel()
+	waitViewerCount(t, sess, 0)
+}

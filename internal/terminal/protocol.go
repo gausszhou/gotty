@@ -69,6 +69,12 @@ const (
 	// sizes its local screen from this frame instead. Payload is a JSON
 	// ViewerGeometryFrame.
 	ViewerGeometry = 'G'
+	// Theme carries the driver page's effective UI theme ("dark" or "light"):
+	// C→S from the attached browser to the session, then S→C to viewers (both
+	// as an init frame and live on change). It is display-only UI state for
+	// keeping the watch page visually consistent with the source page — it is
+	// never written to the PTY or exported as a terminal environment variable.
+	Theme = 'T'
 )
 
 // Multiplexed WebSocket routing message types (ws-multiplex.md). A single
@@ -202,6 +208,11 @@ type ViewerGeometryFrame struct {
 	Rows int `json:"rows"`
 }
 
+// EncodeTheme builds a Theme frame.
+func EncodeTheme(theme string) []byte {
+	return EncodeFrame(Theme, []byte(theme))
+}
+
 // EncodeViewerGeometry builds a ViewerGeometry frame.
 func EncodeViewerGeometry(cols, rows int) []byte {
 	payload, err := json.Marshal(ViewerGeometryFrame{Cols: cols, Rows: rows})
@@ -313,7 +324,7 @@ func DecodeClientFrame(frame []byte) (ClientMessage, error) {
 	}
 
 	switch frame[0] {
-	case Input, Ping, ResizeTerminal, CaptureResult:
+	case Input, Ping, ResizeTerminal, CaptureResult, Theme:
 		return ClientMessage{Type: frame[0], Payload: frame[1:]}, nil
 	default:
 		return ClientMessage{}, fmt.Errorf("%w: unknown message type `%c`", ErrInvalidMessage, frame[0])

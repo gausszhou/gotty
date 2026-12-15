@@ -146,6 +146,10 @@ type Session struct {
 	// terminal size and never take part in attach preemption; the pump fans
 	// each chunk out to them as well. Guarded by outMu.
 	viewers map[*viewer]struct{}
+	// viewerTheme is the driver browser's effective UI theme ("dark"/"light"),
+	// reported over the attach channel so viewers can match the source page.
+	// Empty until a driver reports one. Guarded by outMu.
+	viewerTheme string
 
 	// out keeps the most recent terminal output so that a fresh attach
 	// can replay its tail (the client screen would otherwise stay blank
@@ -672,14 +676,19 @@ func (s *Session) ServeViewer(ctx context.Context, conn io.ReadWriter, opts View
 	}
 	s.viewers[v] = struct{}{}
 	snapshot := s.out.Bytes()
+	theme := s.viewerTheme
 	s.outMu.Unlock()
 	defer s.removeViewer(v)
 
 	cols, rows := s.currentSize()
-	for _, frame := range [][]byte{
+	initFrames := [][]byte{
 		terminal.EncodeWindowTitle(opts.WindowTitle),
 		terminal.EncodeViewerGeometry(cols, rows),
-	} {
+	}
+	if theme != "" {
+		initFrames = append(initFrames, terminal.EncodeTheme(theme))
+	}
+	for _, frame := range initFrames {
 		if _, err := conn.Write(frame); err != nil {
 			return fmt.Errorf("failed to send viewer init frame: %w", err)
 		}
@@ -720,16 +729,10 @@ func (s *Session) removeViewer(v *viewer) {
 	v.once.Do(func() { close(v.done) })
 }
 
-// announceGeometry pushes the current PTY size to every viewer, so a resize by
-// the driver is reflected on the watch page immediately instead of leaving the
-// viewer on stale geometry. Same backpressure policy as output: a viewer whose
-// queue is full is dropped and reconnects for a fresh snapshot.
-func (s *Session) announceGeometry(cols, rows int) {
-	if cols <= 0 || rows <= 0 {
-		return
-	}
-	frame := terminal.EncodeViewerGeometry(cols, rows)
-	s.outMu.Lock()
+// broadcastViewerFrameLocked queues a frame for every viewer. Callers must
+// hold outMu. A viewer whose queue is full is dropped and reconnects for a
+// fresh snapshot, matching the output pump's backpressure policy.
+func (s *Session) broadcastViewerFrameLocked(frame []byte) {
 	for v := range s.viewers {
 		select {
 		case v.ch <- frame:
@@ -738,6 +741,35 @@ func (s *Session) announceGeometry(cols, rows int) {
 			v.once.Do(func() { close(v.done) })
 		}
 	}
+}
+
+// announceGeometry pushes the current PTY size to every viewer, so a resize by
+// the driver is reflected on the watch page immediately instead of leaving the
+// viewer on stale geometry.
+func (s *Session) announceGeometry(cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	frame := terminal.EncodeViewerGeometry(cols, rows)
+	s.outMu.Lock()
+	s.broadcastViewerFrameLocked(frame)
+	s.outMu.Unlock()
+}
+
+// SetViewerTheme records the driver page's effective UI theme and broadcasts
+// it to all current viewers. Invalid values are ignored so a malformed frame
+// cannot poison the saved state.
+func (s *Session) SetViewerTheme(theme string) {
+	if theme != "dark" && theme != "light" {
+		return
+	}
+	s.outMu.Lock()
+	if s.viewerTheme == theme {
+		s.outMu.Unlock()
+		return
+	}
+	s.viewerTheme = theme
+	s.broadcastViewerFrameLocked(terminal.EncodeTheme(theme))
 	s.outMu.Unlock()
 }
 
@@ -1030,6 +1062,9 @@ func (s *Session) masterToSlave(ctx context.Context, conn io.ReadWriter, opts At
 			if frame, err := terminal.DecodeCaptureResult(message.Payload); err == nil {
 				s.resolveCapture(frame)
 			}
+
+		case terminal.Theme:
+			s.SetViewerTheme(string(message.Payload))
 
 		case terminal.ResizeTerminal:
 			if opts.FixedCols > 0 && opts.FixedRows > 0 {

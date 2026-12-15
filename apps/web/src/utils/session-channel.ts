@@ -14,6 +14,7 @@ import {
     MSG_EVENT,
     MSG_CAPTURE_REQUEST,
     MSG_CAPTURE_RESULT,
+    MSG_THEME,
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
     SERVER_UNREACHABLE,
@@ -21,6 +22,7 @@ import {
 } from './ws'
 import type { TermHandle, WSHooks, WSWrapper } from './ws'
 import type { Multiplexer } from './multiplexer'
+import { currentTheme, onThemeChange } from './theme'
 
 const decoder = new TextDecoder()
 
@@ -62,6 +64,8 @@ class SessionChannel {
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null
     // onWriteParsed 回调的退订;重放解析完成后清理,防跨连接残留。
     private parsedUnsub: (() => void) | null = null
+    // 主题订阅:源页面切换主题时立即上报当前会话,供观看页保持一致。
+    private themeUnsub: (() => void) | null = null
 
     constructor(sid: string, term: TermHandle, hooks: WSHooks, mux: Multiplexer) {
         this.sid = sid
@@ -71,6 +75,9 @@ class SessionChannel {
         // 终端回调只绑定一次(通道生命周期内复用同一 term),避免重连后
         // 一次按键被多次上行(旧代码 inputBound 的同源问题)。
         this.bindTerminal()
+        this.themeUnsub = onThemeChange((theme) => {
+            if (!this.closed) this.mux.send(this.sid, MSG_THEME, theme)
+        })
     }
 
     // bindTerminal:把 xterm 的输入/尺寸事件桥接到本通道的路由发送。
@@ -120,6 +127,8 @@ class SessionChannel {
         if (saneSize(columns, rows)) {
             this.mux.send(this.sid, MSG_RESIZE, JSON.stringify({ columns, rows }))
         }
+        // 附着(含重连)时补报当前主题:观看页可能还没收到过源页面的主题。
+        this.mux.send(this.sid, MSG_THEME, currentTheme())
     }
 
     // handleFrame:处理一条会话级帧(路由头已解开,传入内层的 type/payload)。
@@ -319,6 +328,8 @@ class SessionChannel {
         this.clearTimers()
         this.parsedUnsub?.()
         this.parsedUnsub = null
+        this.themeUnsub?.()
+        this.themeUnsub = null
         this.term.deactivate()
     }
 

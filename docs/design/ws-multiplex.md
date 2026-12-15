@@ -1,6 +1,6 @@
 # WebSocket 连接复用与二进制路由协议设计
 
-> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
+> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-15 补 `'T'` Theme 帧：驱动页面主题同步到只读观看页；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
 > 关联：`docs/design/feat-architecture.md` §5.2（WebSocket 附着）、§6（二进制协议）
 
 ## 1. 背景与动机
@@ -52,6 +52,7 @@
 | 会话级 | `'6'` (0x36) | S→C | — | SetReplayDone（附着时输出尾部重放结束的握手标记，客户端据此开启输入上行） |
 | 会话级 | `'7'` (0x37) | S→C | JSON `MirrorDiffFrame` | MirrorDiff：`mode=mirror` 只读监听的脏行差分（agent 读屏；纯文本，无颜色） |
 | 会话级 | `'G'` (0x47) | S→C | JSON `{cols,rows}` | ViewerGeometry：`mode=viewer` 只读观看的初始几何；观看者从不发送 ResizeTerminal |
+| 会话级 | `'T'` (0x54) | C→S / S→C | `"dark"` / `"light"` | Theme：附着者上报当前生效主题，服务端保存并广播给 `mode=viewer` 观看页（不写 PTY，不影响终端程序）；观看页据此与源页面保持视觉一致 |
 
 > 旧单会话协议中"会话由 URL `?session_id=` 指定"的语义取消，改为
 > Attach 帧显式声明。其余消息类型字节与旧协议完全一致，会话层编解码
