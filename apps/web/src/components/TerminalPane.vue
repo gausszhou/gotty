@@ -1,55 +1,99 @@
 <template>
-  <div class="terminal-pane">
-    <!-- 纯净的 xterm:无头部、无边框、无任何修饰 -->
-    <Terminal
-        ref="terminalRef"
-        class="pane-terminal"
-        :session-id="sessionId"
-        @title="onProgramTitle"
-        @image-paste="onImagePaste"
-    />
+  <div ref="paneEl" class="terminal-pane" @focusin="onFocusIn" @focusout="onFocusOut" @pointerdown="onPanePointerDown">
+    <div class="pane-body">
+      <!-- 纯净的 xterm:无头部、无边框、无任何修饰 -->
+      <Terminal
+          ref="terminalRef"
+          class="pane-terminal"
+          :session-id="sessionId"
+          :modifiers="mods"
+          @title="onProgramTitle"
+          @image-paste="onImagePaste"
+          @selection="hasSelection = $event"
+      />
 
-    <!-- 图片粘贴的短暂状态提示;不拦截终端输入 -->
-    <div
-        v-if="imageNotice"
-        class="image-paste-notice"
-        :class="{ 'image-paste-notice--error': imageNotice.kind === 'error' }"
-        role="status"
-    >{{ imageNotice.text }}</div>
+      <!-- 图片粘贴/复制结果的短暂状态提示;不拦截终端输入 -->
+      <div
+          v-if="notice"
+          class="image-paste-notice"
+          :class="{ 'image-paste-notice--error': notice.kind === 'error' }"
+          role="status"
+      >{{ notice.text }}</div>
 
-    <!-- 断开 / 会话消失:VSCode 风格弹窗(异常态提示,正常态不出现) -->
-    <div
-      v-if="connState === 'disconnected' || connState === 'gone'"
-      class="pane-overlay"
-      @mousedown.stop
-      @contextmenu.prevent.stop
-    >
-      <div class="vsc-dialog">
-        <div class="dialog-title">{{ connState === 'gone' ? t('dialog.gone') : t('dialog.lost') }}</div>
-        <div class="dialog-message">{{ overlayMessage }}</div>
-        <div class="dialog-actions">
-          <button
-            v-if="connState === 'disconnected'"
-            class="btn-primary"
-            @click="reconnect"
-          > {{ t('dialog.reconnect') }}</button>
-          <button class="btn-secondary" @click="close">{{ t('dialog.close') }}</button>
+      <!-- 断开 / 会话消失:VSCode 风格弹窗(异常态提示,正常态不出现) -->
+      <div
+        v-if="connState === 'disconnected' || connState === 'gone'"
+        class="pane-overlay"
+        @mousedown.stop
+        @contextmenu.prevent.stop
+      >
+        <div class="vsc-dialog">
+          <div class="dialog-title">{{ connState === 'gone' ? t('dialog.gone') : t('dialog.lost') }}</div>
+          <div class="dialog-message">{{ overlayMessage }}</div>
+          <div class="dialog-actions">
+            <button
+              v-if="connState === 'disconnected'"
+              class="btn-primary"
+              @click="reconnect"
+            > {{ t('dialog.reconnect') }}</button>
+            <button class="btn-secondary" @click="close">{{ t('dialog.close') }}</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 非安全上下文(局域网 http)的粘贴兜底:系统剪贴板读取 API 不可用,
+           只能让用户在原生 textarea 里用系统菜单粘贴,再插入终端。 -->
+      <div v-if="pasteOpen" class="paste-overlay" @pointerdown.self="closePaste()">
+        <div
+          ref="pasteDialog"
+          class="paste-dialog"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="t('keybar.pasteTitle')"
+        >
+          <div class="paste-title">{{ t('keybar.pasteTitle') }}</div>
+          <p class="paste-hint">{{ t('keybar.pasteHint') }}</p>
+          <textarea
+            ref="pasteInput"
+            v-model="pasteDraft"
+            class="paste-textarea"
+            rows="3"
+            :placeholder="t('keybar.pastePlaceholder')"
+            @paste="onPasteAreaPaste"
+          ></textarea>
+          <div class="paste-actions">
+            <button type="button" class="secondary-btn" @click="closePaste()">{{ t('settings.cancel') }}</button>
+            <button type="button" class="primary-btn" :disabled="!pasteDraft" @click="insertPasted">{{ t('keybar.insert') }}</button>
+          </div>
         </div>
       </div>
     </div>
+
+    <!-- 触控按键栏:终端聚焦或有选区时显示(coarse pointer 才渲染,桌面不出现) -->
+    <MobileKeyBar
+      v-if="keybarVisible"
+      :ctrl="mods.ctrl"
+      :alt="mods.alt"
+      :has-selection="hasSelection"
+      :copied="copied"
+      @command="onKeybarCommand"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import Terminal from './Terminal.vue'
+import MobileKeyBar from './MobileKeyBar.vue'
 import { SERVER_UNREACHABLE, type TermHandle, type SessionResolution, type WSWrapper } from '../utils/ws'
 import { multiplexer } from '../utils/multiplexer'
 import { probeSession, createSession, APIError } from '../utils/api'
 import { t } from '../utils/i18n'
 import { findManifestEntry, upsertManifest } from '../utils/manifest'
 import { logger } from '../utils/logger'
-import type { ImagePasteStatus } from '../utils/image-paste'
+import { copyToClipboard } from '../utils/clipboard'
+import { clipboardImageFiles, type ImagePasteStatus } from '../utils/image-paste'
+import type { KeybarCommand } from '../utils/keybar'
 
 const props = defineProps<{
     sessionId: string
@@ -74,38 +118,63 @@ function onProgramTitle(title: string) {
 
 type ConnState = 'connecting' | 'connected' | 'disconnected' | 'gone'
 
+const paneEl = ref<HTMLElement>()
 const terminalRef = ref<InstanceType<typeof Terminal>>()
 const connState = ref<ConnState>('connecting')
 const overlayMessage = ref('')
 
+// ── 移动端按键栏 / 粘贴 / 选区状态 ──
+const hasSelection = ref(false)
+const focused = ref(false)
+// 粗指针(手机/平板触控):桌面鼠标环境不渲染按键栏,保证桌面外观不变。
+const coarse = ref(false)
+let coarseMq: MediaQueryList | null = null
+// 粘滞修饰键(按键栏点亮、Terminal 消费后复位);传给 Terminal 共享同一对象,
+// 父组件不再读取子组件内部状态。
+const mods = reactive({ ctrl: false, alt: false })
+// 粘贴兜底弹窗状态(声明提前:keybarVisible 依赖 pasteOpen)
+const pasteOpen = ref(false)
+const pasteDraft = ref('')
+const pasteInput = ref<HTMLTextAreaElement>()
+const pasteDialog = ref<HTMLElement>()
+let pasteReturnFocus: HTMLElement | null = null
+// 按键栏:仅触控设备 + (终端持有焦点 或 有选区)时显示;粘贴弹窗打开时收起。
+// 选区例外是必要的:长按选字通常不聚焦终端,但"复制"按钮必须在栏上。
+const keybarVisible = computed(
+    () =>
+        coarse.value &&
+        connState.value === 'connected' &&
+        !pasteOpen.value &&
+        (focused.value || hasSelection.value),
+)
+
 let wsWrapper: WSWrapper | null = null
 
-// 图片粘贴状态提示:上传中 / 成功 / 失败。上传失败不能让用户以为
-// Ctrl+V 生效了,所以错误必须可见;成功后短暂显示即收起。
-const imageNotice = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
-let imageNoticeTimer: ReturnType<typeof setTimeout> | null = null
+// 图片粘贴/复制状态提示:上传中 / 成功 / 失败。失败必须可见,成功短暂显示。
+const notice = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
 
-function showImageNotice(kind: 'info' | 'error', text: string, ttl: number) {
-    if (imageNoticeTimer) {
-        clearTimeout(imageNoticeTimer)
-        imageNoticeTimer = null
+function showNotice(kind: 'info' | 'error', text: string, ttl: number) {
+    if (noticeTimer) {
+        clearTimeout(noticeTimer)
+        noticeTimer = null
     }
-    imageNotice.value = { kind, text }
+    notice.value = { kind, text }
     if (ttl > 0) {
-        imageNoticeTimer = setTimeout(() => {
-            imageNotice.value = null
-            imageNoticeTimer = null
+        noticeTimer = setTimeout(() => {
+            notice.value = null
+            noticeTimer = null
         }, ttl)
     }
 }
 
 function onImagePaste(status: ImagePasteStatus) {
     if (status.kind === 'uploading') {
-        showImageNotice('info', t('image.uploading'), 0)
+        showNotice('info', t('image.uploading'), 0)
         return
     }
     if (status.kind === 'done') {
-        showImageNotice('info', t('image.pasted'), 1500)
+        showNotice('info', t('image.pasted'), 1500)
         return
     }
     let key = 'image.failed'
@@ -123,7 +192,173 @@ function onImagePaste(status: ImagePasteStatus) {
             key = 'image.forbidden'
             break
     }
-    showImageNotice('error', t(key), 4000)
+    showNotice('error', t(key), 4000)
+}
+
+function onFocusIn() {
+    focused.value = true
+}
+
+function onFocusOut(e: FocusEvent) {
+    const next = e.relatedTarget as Node | null
+    // 焦点在 pane 内部移动(例如输入法候选/按键栏)不视为失焦
+    if (!next || !paneEl.value?.contains(next)) focused.value = false
+}
+
+// 触屏/鼠标按下终端区域即视为聚焦:不依赖 focusin 时序(程序化 focus
+// 在无头/后台页签里不派发 focus 事件),同时窗口级捕获在点外部时清掉。
+function onPanePointerDown(e: PointerEvent) {
+    const target = e.target as HTMLElement | null
+    if (target?.closest('.paste-overlay, .pane-overlay')) return
+    focused.value = true
+}
+
+function onWindowPointerDown(e: PointerEvent) {
+    if (!paneEl.value?.contains(e.target as Node)) focused.value = false
+}
+
+// focusTerminal 交焦点给 xterm,并在下一帧按 activeElement 同步 focused,
+// 保证无 focus 事件的环境里按键栏状态也正确。
+function focusTerminal() {
+    terminalRef.value?.focus()
+    requestAnimationFrame(() => {
+        focused.value = !!paneEl.value?.contains(document.activeElement)
+    })
+}
+
+// ── 按键栏动作 ──
+function onKeybarCommand(cmd: KeybarCommand) {
+    switch (cmd) {
+        case 'ctrl':
+            mods.ctrl = !mods.ctrl
+            break
+        case 'alt':
+            mods.alt = !mods.alt
+            break
+        case 'copy':
+            void copySelection()
+            break
+        case 'paste':
+            void pasteFromKeybar()
+            break
+        default:
+            terminalRef.value?.sendKey(cmd)
+    }
+}
+
+const copied = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copySelection() {
+    const text = terminalRef.value?.getSelectionText() ?? ''
+    if (!text) return
+    const ok = await copyToClipboard(text)
+    if (!ok) {
+        showNotice('error', t('keybar.copyFailed'), 2500)
+        return
+    }
+    copied.value = true
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+        copied.value = false
+        copiedTimer = null
+    }, 1500)
+}
+
+// ── 粘贴:安全上下文直接读剪贴板;非安全上下文(局域网 http)弹兜底输入框 ──
+function openPasteModal() {
+    pasteReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    pasteDraft.value = ''
+    pasteOpen.value = true
+    void nextTick(() => {
+        pasteInput.value?.focus()
+    })
+}
+
+// closePaste 关闭弹窗;默认把焦点归还给打开前聚焦的元素(取消/Esc/点遮罩),
+// insertPasted 等"继续输入"路径传 false 后由调用方 focusTerminal()。
+function closePaste(returnFocus = true) {
+    if (!pasteOpen.value) return
+    pasteOpen.value = false
+    pasteDraft.value = ''
+    const target = pasteReturnFocus
+    pasteReturnFocus = null
+    if (returnFocus) {
+        if (target && target !== document.body && target.isConnected) target.focus()
+        requestAnimationFrame(() => {
+            focused.value = !!paneEl.value?.contains(document.activeElement)
+        })
+    }
+}
+
+// onPasteKeyDown 窗级键盘处理:Esc 关闭(不依赖焦点停在元素上)、Tab 在弹窗
+// 内部循环(焦点陷阱,不逃到被遮住的终端/顶栏)。
+function onPasteKeyDown(e: KeyboardEvent) {
+    if (!pasteOpen.value) return
+    if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closePaste()
+        return
+    }
+    if (e.key !== 'Tab') return
+    const list = Array.from(
+        pasteDialog.value?.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])') ?? [],
+    )
+    if (list.length === 0) {
+        e.preventDefault()
+        return
+    }
+    const first = list[0]
+    const last = list[list.length - 1]
+    const active = document.activeElement as HTMLElement | null
+    const inside = !!active && !!pasteDialog.value?.contains(active)
+    if (e.shiftKey && (active === first || !inside)) {
+        e.preventDefault()
+        last.focus()
+    } else if (!e.shiftKey && (active === last || !inside)) {
+        e.preventDefault()
+        first.focus()
+    }
+}
+
+watch(pasteOpen, (open) => {
+    if (open) window.addEventListener('keydown', onPasteKeyDown, true)
+    else window.removeEventListener('keydown', onPasteKeyDown, true)
+})
+
+async function pasteFromKeybar() {
+    if (window.isSecureContext && navigator.clipboard?.readText) {
+        try {
+            const text = await navigator.clipboard.readText()
+            if (text) {
+                terminalRef.value?.pasteText(text)
+                return
+            }
+            // 读到空剪贴板:没有可粘贴内容,不打断用户
+            return
+        } catch {
+            // 权限被拒/接口不可用:退回手工粘贴框
+        }
+    }
+    openPasteModal()
+}
+
+function insertPasted() {
+    if (!pasteDraft.value) return
+    terminalRef.value?.pasteText(pasteDraft.value)
+    closePaste(false)
+    focusTerminal()
+}
+
+// 兜底输入框里的原生粘贴若携带图片文件,走现有图片上传路径。
+function onPasteAreaPaste(e: ClipboardEvent) {
+    const files = clipboardImageFiles(e.clipboardData)
+    if (files.length === 0) return
+    e.preventDefault()
+    closePaste(false)
+    terminalRef.value?.pasteImages(files)
+    focusTerminal()
 }
 
 // resolveSession 确认绑定会话是否仍在,返回三态结果(见 ws.ts 的
@@ -279,16 +514,29 @@ function close() {
 
 onMounted(() => {
     attach()
+    // 粗指针媒体查询:触屏设备才渲染按键栏(桌面外观保持不变)。
+    try {
+        coarseMq = window.matchMedia('(pointer: coarse)')
+        coarse.value = coarseMq.matches
+        coarseMq.addEventListener?.('change', onCoarseChange)
+    } catch {
+        coarse.value = false
+    }
     // 新建会话的 pane 挂载即激活:props.active 初始为 true,下方 watcher
     // 只在值变化时回调,不会触发;这里补一次 fit + 聚焦(子 Terminal
     // 已 open,光标直接落到新终端,无需点击)。
+    window.addEventListener('pointerdown', onWindowPointerDown, true)
     if (props.active) {
         requestAnimationFrame(() => {
             terminalRef.value?.fit()
-            terminalRef.value?.focus()
+            focusTerminal()
         })
     }
 })
+
+function onCoarseChange(e: MediaQueryListEvent) {
+    coarse.value = e.matches
+}
 
 // 连接状态变化 → 上报上层(页签圆点即时变色)
 watch(connState, (v) => emit('conn', v === 'connected'))
@@ -301,7 +549,7 @@ watch(
         if (visible) {
             requestAnimationFrame(() => {
                 terminalRef.value?.fit()
-                terminalRef.value?.focus()
+                focusTerminal()
             })
         }
     },
@@ -310,10 +558,17 @@ watch(
 onBeforeUnmount(() => {
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
     clearRetryTimer()
-    if (imageNoticeTimer) {
-        clearTimeout(imageNoticeTimer)
-        imageNoticeTimer = null
+    if (noticeTimer) {
+        clearTimeout(noticeTimer)
+        noticeTimer = null
     }
+    if (copiedTimer) {
+        clearTimeout(copiedTimer)
+        copiedTimer = null
+    }
+    coarseMq?.removeEventListener?.('change', onCoarseChange)
+    window.removeEventListener('pointerdown', onWindowPointerDown, true)
+    window.removeEventListener('keydown', onPasteKeyDown, true)
     wsWrapper?.close()
     emit('latency', null)
 })
@@ -327,26 +582,30 @@ onBeforeUnmount(() => {
     height: 100%;
     min-width: 0;
     min-height: 0;
-    background: var(--bg-terminal); /* 与内容区同色;此前硬编码 #000000 */
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-terminal); /* 与内容区同色 */
     overflow: hidden;
+}
+
+/* 终端面:原来 .terminal-pane 同时承担终端区和半字符内边距;现在 pane 还要
+   容纳底部按键栏,所以半字符内边距/文字尺寸只作用于 .pane-body。 */
+.pane-body {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
     /* 半个字符的内边距:字符网格不再贴着页签栏与窗口边缘。
        用的是 --term-cell-w —— Terminal.vue 用 xterm 的真实几何写回的格子宽,
        所以这里正好是半个字符格。**不要**写成 0.5ch:ch 量的是字体 "0" 的步进宽度,
        与 xterm 取整后的格子宽差约 10%(实测 7.70px vs 7.00px),会变成 0.55 个格子。
        下面那行 font-family/font-size 只是 --term-cell-w 还没写回时的首帧兜底。
-       内边距区域由上面的 background 补齐,与终端面同色,所以看上去是"留白"而非"边框"。
-       fit() 的安全性:FitAddon 量的是 .xterm 父元素(Terminal.vue 的
-       .terminal-container)的 computed 尺寸,而百分比宽高按父元素 content box 解析、
-       box-sizing 又是 border-box,因此这里的 padding 会被自动扣掉。 */
+       内边距区域由背景补齐,与终端面同色,所以看上去是"留白"而非"边框"。
+       fit() 的安全性:FitAddon 量的是 .terminal-container 的 computed 尺寸,
+       这里的 padding 会被自动扣掉。 */
     font-family: var(--font-mono);
     font-size: var(--term-font-size);
     padding: calc(var(--term-cell-w) / 2);
-    /* 右侧不留内边距:网格右边本来就是 xterm 的滚动条槽(见 Terminal.vue 的
-       overviewRulerWidth 说明),再叠半个字符,全屏 TUI 自绘底色时就是一条明显的
-       空白。去掉后右边只剩"取整余量 + 1px 滚动条槽"(实测 1000px 窗口:
-       留白 18.6px → 3.2px),与左边 3.85px 视觉上基本对称。
-       注意只去右边:去掉左边会让网格贴住页签栏边缘,那是上面这条内边距
-       本来要解决的问题。 */
     padding-right: 0;
 }
 
@@ -355,7 +614,7 @@ onBeforeUnmount(() => {
     height: 100%;
 }
 
-/* ── 图片粘贴状态提示 ── */
+/* ── 图片粘贴/复制状态提示 ── */
 .image-paste-notice {
     position: absolute;
     left: 50%;
@@ -388,7 +647,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     background: var(--overlay);
-    z-index: 10;
+    z-index: var(--z-pane-overlay);
     /* 上面的等宽字体只是为了让 0.5ch 量得准,不该传染给弹窗文字 */
     font-family: var(--font-ui);
 }
@@ -456,5 +715,89 @@ onBeforeUnmount(() => {
 
 .btn-secondary:hover {
     background: var(--bg-btn-secondary-hover); /* button.secondaryHoverBackground */
+}
+
+/* ── 粘贴兜底弹窗(非安全上下文) ── */
+.paste-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-paste);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: var(--overlay);
+    font-family: var(--font-ui);
+}
+
+.paste-dialog {
+    width: 380px;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    background: var(--bg-dialog);
+    border: 1px solid var(--border-dialog);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-overlay);
+    color: var(--fg);
+}
+
+.paste-title {
+    font-size: var(--font-size-md);
+    font-weight: 600;
+    color: var(--fg-bright);
+    line-height: 1.4;
+}
+
+.paste-hint {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+    color: var(--fg-2);
+}
+
+.paste-textarea {
+    width: 100%;
+    min-height: 72px;
+    padding: 8px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-input);
+    border-radius: var(--radius-md);
+    color: var(--fg);
+    font-family: inherit;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+.paste-textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.paste-textarea::placeholder {
+    color: var(--fg-placeholder);
+}
+
+.paste-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* ── 移动端触控目标放大 ── */
+@media (max-width: 640px), (pointer: coarse) {
+    .vsc-dialog {
+        min-width: 0;
+        width: calc(100% - 32px);
+        max-width: 420px;
+    }
+
+    .btn-primary,
+    .btn-secondary {
+        height: var(--tap-min);
+        padding: 0 16px;
+    }
 }
 </style>

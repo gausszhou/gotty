@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
 .side-overlay {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: var(--z-overlay);
     display: flex;
     justify-content: flex-end;
     background: var(--overlay-side);
@@ -120,6 +120,13 @@ onBeforeUnmount(() => {
     /* 宽屏 560px;留出 40px 可见遮罩边,点击它即可关闭。 */
     width: min(var(--drawer-width, 560px), calc(100vw - 40px));
     height: 100%;
+    /* 软键盘弹出时收缩到键盘上沿(utils/viewport.ts);桌面回退 100dvh。
+       横屏刘海在左右两侧,内边距让内容避开。 */
+    height: 100dvh;
+    height: var(--app-h, 100dvh);
+    max-height: 100%;
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
     background: var(--bg-dialog);
     border-left: 1px solid var(--border-dialog);
     box-shadow: var(--shadow-overlay);

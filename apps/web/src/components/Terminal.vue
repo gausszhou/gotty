@@ -4,7 +4,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { Terminal as XTerminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -12,6 +12,8 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { ImageAddon } from '@xterm/addon-image'
 import '@xterm/xterm/css/xterm.css'
 import { onThemeChange } from '../utils/theme'
+import { onFontSizeChange } from '../utils/fontSize'
+import type { TerminalKey } from '../utils/keybar'
 import { useXTermClipboard, loadClipboardAddon } from '../utils/clipboard'
 import { APIError, pasteImages as pasteSessionImages } from '../utils/api'
 import {
@@ -35,6 +37,8 @@ const props = defineProps<{
     // (上传到服务端并注入路径,见 docs/feat/0013)。CaptureView 只渲染、
     // 不传这个 prop,因此不会挂粘贴监听。
     sessionId?: string
+    // 触控按键栏的粘滞修饰键状态(由 TerminalPane 持有并传入;观看/截图页不传)
+    modifiers?: { ctrl: boolean; alt: boolean }
 }>()
 
 const watchMode = props.mode === 'watch'
@@ -45,6 +49,8 @@ const emit = defineEmits<{
     (e: 'title', title: string): void
     // 剪贴板图片粘贴的进行/结果状态,由 TerminalPane 显示短暂提示。
     (e: 'image-paste', status: ImagePasteStatus): void
+    // 选区有无变化(按键栏据此显示/隐藏"复制"按钮)
+    (e: 'selection', has: boolean): void
 }>()
 
 // 终端字体(等宽栈)与字号的单一真源是 index.css 的 --font-mono / --term-font-size:
@@ -63,6 +69,95 @@ let term: XTerminal
 let fitAddon: FitAddon
 let resizeHandler: () => void
 let unsubscribeTheme: (() => void) | null = null
+let unsubscribeFont: (() => void) | null = null
+let resizeObserver: ResizeObserver | null = null
+
+// ── 输入管线:本组件自己的订阅表 + 粘滞修饰键 ──
+// 原来的 onInput 直接挂 term.onData;现在在两者之间加一层:
+//   term.onData ──┐
+//   按键栏注入 ───┼─→ dispatchInput(应用 Ctrl/Alt 粘滞) ─→ 通道回调
+// 这样按键栏的 Esc/Tab/方向键与软键盘输入走完全相同的路由与输入门控。
+const inputSubs: Array<(data: string) => void> = []
+// 粘滞修饰键:点亮后作用于下一个输入,用掉即复位。attach 模式由
+// TerminalPane 持有并传入(按键栏与终端共用一份),其余模式用本地状态。
+const mods = props.modifiers ?? reactive({ ctrl: false, alt: false })
+
+function transformInput(data: string): string {
+    if (!mods.ctrl && !mods.alt) return data
+    const ctrl = mods.ctrl
+    const alt = mods.alt
+    mods.ctrl = false
+    mods.alt = false
+    let out = data
+    if (ctrl && data.length === 1) {
+        const code = data.charCodeAt(0)
+        // 标准控制字符映射:Ctrl+Space → NUL,Ctrl+@.._ → 0x00..0x1f,
+        // Ctrl+a..z → 0x01..0x1a,Ctrl+? → DEL。
+        if (code === 32) out = '\x00'
+        else if (code >= 64 && code <= 95) out = String.fromCharCode(code & 0x1f)
+        else if (code >= 97 && code <= 122) out = String.fromCharCode(code & 0x1f)
+        else if (code === 63) out = '\x7f'
+    }
+    if (alt) out = `\x1b${out}`
+    return out
+}
+
+function dispatchInput(data: string): void {
+    if (!data) return
+    const out = transformInput(data)
+    for (const cb of inputSubs) cb(out)
+}
+
+// sendKey 把按键栏的逻辑键转成转义序列。方向键遵循 DECCKM(应用光标模式):
+// vim/tmux 开启后要求 SS3(O)而不是 CSI([)。
+function sendKey(key: TerminalKey): void {
+    if (!term) return
+    let seq: string
+    switch (key) {
+        case 'esc':
+            seq = '\x1b'
+            break
+        case 'tab':
+            seq = '\t'
+            break
+        case 'up':
+            seq = term.modes.applicationCursorKeysMode ? '\x1bOA' : '\x1b[A'
+            break
+        case 'down':
+            seq = term.modes.applicationCursorKeysMode ? '\x1bOB' : '\x1b[B'
+            break
+        case 'right':
+            seq = term.modes.applicationCursorKeysMode ? '\x1bOC' : '\x1b[C'
+            break
+        case 'left':
+            seq = term.modes.applicationCursorKeysMode ? '\x1bOD' : '\x1b[D'
+            break
+        default:
+            return
+    }
+    dispatchInput(seq)
+}
+
+// pasteText 由按键栏的粘贴路径调用:走 xterm.paste(处理括号粘贴模式),
+// 无论安全上下文读剪贴板还是弹窗兜底,最终都从这里进终端。
+function pasteText(text: string): void {
+    if (!text || !term) return
+    mods.ctrl = false
+    mods.alt = false
+    term.paste(text)
+}
+
+function getSelectionText(): string {
+    return term?.getSelection() ?? ''
+}
+
+function clearSelection(): void {
+    term?.clearSelection()
+}
+
+function pasteImages(files: File[]): void {
+    void uploadImages(files)
+}
 
 // 终端内部配色来自 CSS 变量的单一真源(index.css 的 --bg-terminal/--term-*)。
 // 之前这里另写一套 hex,与 CSS 各存一份,改动只落一边就会出现
@@ -165,6 +260,21 @@ onMounted(() => {
 
   term.open(terminalEl.value!)
 
+  // 上行输入统一从这里进:软键盘/物理键盘经 onData,按键栏经 dispatchInput,
+  // 再分发给会话通道注册的订阅者(见 onInput)。
+  term.onData((data) => dispatchInput(data))
+  term.onSelectionChange(() => emit('selection', term.hasSelection()))
+
+  if (!watchMode) {
+    const el = terminalEl.value!
+    // 触屏手势只处理 touch 事件;鼠标路径(xterm 自带选区/滚轮)保持原样。
+    el.addEventListener('touchstart', onTouchStart, { capture: true, passive: false })
+    el.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
+    el.addEventListener('touchend', onTouchEnd, { capture: true, passive: false })
+    el.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: false })
+    el.addEventListener('contextmenu', onTerminalContextMenu, true)
+  }
+
   // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)。
   // 观看页没有上行输入,不需要这些绑定(选区复制仍可用浏览器原生菜单)。
   if (!watchMode) useXTermClipboard(term)
@@ -196,7 +306,25 @@ onMounted(() => {
       resizeHandler()
       window.addEventListener('resize', resizeHandler)
     })
+    // 容器尺寸变化(软键盘避让、按键栏显隐、旋转)没有 window resize 事件,
+    // 用 ResizeObserver 兜住,保证 xterm 的 cols/rows 与可见区域一致。
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => fit())
+      resizeObserver.observe(terminalEl.value!)
+    }
   }
+
+  // 字号偏好变化:attach 更新 xterm 字号并重新 fit;观看页按当前几何重算
+  // fit(另一个标签页改偏好时经 storage 事件同步到这里)。见 utils/fontSize.ts。
+  unsubscribeFont = onFontSizeChange((size) => {
+    if (!term) return
+    if (watchMode) {
+      if (term.cols > 0 && term.rows > 0) void fitToGeometry(term.cols, term.rows)
+      return
+    }
+    term.options.fontSize = size
+    requestAnimationFrame(() => fit())
+  })
 
   // 跟随亮/暗主题,动态切换 xterm 内部的配色(纯渲染层;不向 PTY 同步)
   unsubscribeTheme = onThemeChange(() => {
@@ -206,8 +334,21 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (resizeHandler) window.removeEventListener('resize', resizeHandler)
+  resizeObserver?.disconnect()
+  resizeObserver = null
   terminalEl.value?.removeEventListener('paste', onImagePaste, true)
+  const el = terminalEl.value
+  if (el) {
+    el.removeEventListener('touchstart', onTouchStart, { capture: true } as EventListenerOptions)
+    el.removeEventListener('touchmove', onTouchMove, { capture: true } as EventListenerOptions)
+    el.removeEventListener('touchend', onTouchEnd, { capture: true } as EventListenerOptions)
+    el.removeEventListener('touchcancel', onTouchCancel, { capture: true } as EventListenerOptions)
+    el.removeEventListener('contextmenu', onTerminalContextMenu, true)
+  }
   unsubscribeTheme?.()
+  unsubscribeFont?.()
+  clearLongPress()
+  inputSubs.length = 0
   term?.dispose()
 })
 
@@ -279,7 +420,20 @@ function publishCellWidth() {
 // 观看页的关键约束:这里只改本地 cols/rows/字号,绝不发送 ResizeTerminal ——
 // 观众窗口大小不能改变驱动者的 PTY。字号按"容器尺寸 / 会话几何"迭代反推,
 // 让整屏始终可见(窗口过小时字变小,而不是折行/裁剪)。
+//
+// 窄屏(≤640px):只按宽度适配,字号下限 8px;放不下的行/列交给外层可滚动
+// 容器(.watch-terminal)平移查看,不再为了塞进高度把字缩到看不清。
 let fitGeometrySeq = 0
+let watchContainerSized = false
+
+function resetWatchContainerSize() {
+  const host = terminalEl.value
+  if (!host || !watchContainerSized) return
+  host.style.removeProperty('width')
+  host.style.removeProperty('height')
+  watchContainerSized = false
+}
+
 async function fitToGeometry(cols: number, rows: number) {
   if (!term || cols <= 0 || rows <= 0) return
   if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows)
@@ -292,27 +446,258 @@ async function fitToGeometry(cols: number, rows: number) {
   const host = terminalEl.value
   const screen = host?.querySelector('.xterm-screen') as HTMLElement | null
   if (!host || !screen) return
+  // 窄屏时 host 会按栅格尺寸铺开(供外层滚动);可用空间要取外层容器,
+  // 不能再量 host 自己,否则第二次 fit 会拿上一轮的铺开尺寸当可用宽度。
+  const narrow =
+    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 640px)').matches
+  const wrap = host.parentElement ?? host
+  if (!narrow) resetWatchContainerSize()
   // 不再额外留 8px:观看页的边距由 .watch-terminal 负责,且必须与源页面
   // 的内容盒一致,否则网格会被这 8px 挤到下一档字号。
-  const availW = host.clientWidth
-  const availH = host.clientHeight
+  const availW = wrap.clientWidth
+  const availH = wrap.clientHeight
   if (availW <= 0 || availH <= 0) return
 
   let size = Number.parseFloat(cssVar('--term-font-size', String(FONT_SIZE_FALLBACK)))
   if (!Number.isFinite(size) || size <= 0) size = FONT_SIZE_FALLBACK
+  const floor = narrow ? 8 : 6
   for (let i = 0; i < 3; i++) {
     term.options.fontSize = size
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     if (seq !== fitGeometrySeq) return
     const rect = screen.getBoundingClientRect()
     if (!rect.width || !rect.height) return
-    const scale = Math.min(availW / rect.width, availH / rect.height, 1)
+    const scale = narrow
+      ? availW / rect.width
+      : Math.min(availW / rect.width, availH / rect.height, 1)
     if (scale >= 0.98) break
-    const next = Math.max(6, Math.floor(size * scale))
+    const next = Math.max(floor, Math.floor(size * scale))
     if (next === size) break
     size = next
   }
   term.options.fontSize = size
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  if (seq !== fitGeometrySeq) return
+  if (narrow) {
+    const rect = screen.getBoundingClientRect()
+    // 铺开到栅格尺寸(至少占满可见区),外层 overflow:auto 才能滚动查看。
+    host.style.width = `${Math.max(Math.ceil(rect.width), availW)}px`
+    host.style.height = `${Math.max(Math.ceil(rect.height), availH)}px`
+    watchContainerSized = true
+  } else {
+    resetWatchContainerSize()
+  }
+}
+
+// ── 触屏选择手势(仅 attach 模式)─────────────────────────────────────
+// 单指拖动仍由 xterm 自带的 touch 滚动处理(鼠标上报开启时 xterm 不处理,
+// 保持"点击=左键"现状)。这里只加两组增强:
+//   · 长按 500ms 进入选择:拖动选字,抬起保留选区;
+//   · 双击选中所在单词;点别处取消选区。
+// 用 capture 阶段监听并在选择态阻止事件下传,避免与 xterm 的触屏滚动竞争。
+const LONG_PRESS_MS = 500
+const SCROLL_CANCEL_PX = 8
+const DOUBLE_TAP_MS = 300
+const DOUBLE_TAP_DIST = 24
+const WORD_SEPARATORS = new Set(['(', ')', '[', ']', '{', '}', "'", '"', ','])
+
+interface Cell {
+    x: number
+    // buffer 行号(含 scrollback),与 term.select 的坐标一致
+    y: number
+}
+
+let gesture: 'idle' | 'pending' | 'scroll' | 'select' | 'word' = 'idle'
+let touchStartX = 0
+let touchStartY = 0
+let lastTouchX = 0
+let lastTouchY = 0
+let lastTouchStartAt = 0
+let longPressTimer: ReturnType<typeof setTimeout> | null = null
+let selectAnchor: Cell | null = null
+let lastTap: { time: number; x: number; y: number } | null = null
+
+function clearLongPress(): void {
+    if (longPressTimer !== null) {
+        clearTimeout(longPressTimer)
+        longPressTimer = null
+    }
+}
+
+// cellFromClient 把视口坐标换算成字符格(列 + buffer 行号)。
+function cellFromClient(clientX: number, clientY: number): Cell | null {
+    if (!term) return null
+    const screen = terminalEl.value?.querySelector('.xterm-screen') as HTMLElement | null
+    if (!screen) return null
+    const rect = screen.getBoundingClientRect()
+    const cols = term.cols
+    const rows = term.rows
+    if (rect.width <= 0 || rect.height <= 0 || cols <= 0 || rows <= 0) return null
+    const x = Math.min(cols - 1, Math.max(0, Math.floor((clientX - rect.left) / (rect.width / cols))))
+    const row = Math.min(rows - 1, Math.max(0, Math.floor((clientY - rect.top) / (rect.height / rows))))
+    return { x, y: term.buffer.active.viewportY + row }
+}
+
+// selectRange 选中 anchor 到 target 的连续单元格(阅读顺序,两点可前后任意)。
+function selectRange(anchor: Cell, target: Cell): void {
+    if (!term) return
+    let start = anchor
+    let end = target
+    if (anchor.y > target.y || (anchor.y === target.y && anchor.x > target.x)) {
+        start = target
+        end = anchor
+    }
+    const length = (end.y - start.y) * term.cols + (end.x - start.x) + 1
+    term.select(start.x, start.y, length)
+}
+
+// selectWordAt 双击选词:以空白与常见分隔符切词,用单元格而不是字符串
+// 下标扫描,宽字符(CJK)也按列准确选区。
+function selectWordAt(cell: Cell): void {
+    if (!term) return
+    const line = term.buffer.active.getLine(cell.y)
+    if (!line) return
+    const isWordCell = (x: number): boolean => {
+        if (x < 0 || x >= term.cols) return false
+        const c = line.getCell(x)
+        if (!c) return false
+        const chars = c.getChars()
+        if (!chars || /^\s+$/.test(chars)) return false
+        return !WORD_SEPARATORS.has(chars)
+    }
+    let start = cell.x
+    let end = cell.x
+    if (isWordCell(cell.x)) {
+        while (start > 0 && isWordCell(start - 1)) start--
+        while (end + 1 < term.cols && isWordCell(end + 1)) end++
+    }
+    term.select(start, cell.y, end - start + 1)
+}
+
+function onTouchStart(e: TouchEvent): void {
+    if (watchMode || !term) return
+    if (e.touches.length !== 1) {
+        clearLongPress()
+        return
+    }
+    const touch = e.touches[0]
+    touchStartX = lastTouchX = touch.clientX
+    touchStartY = lastTouchY = touch.clientY
+    lastTouchStartAt = Date.now()
+    const now = Date.now()
+    // 双击选词:第二次按下落在上次短按后 300ms 内、24px 内。
+    if (
+        lastTap &&
+        now - lastTap.time <= DOUBLE_TAP_MS &&
+        Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) <= DOUBLE_TAP_DIST
+    ) {
+        const cell = cellFromClient(touch.clientX, touch.clientY)
+        lastTap = null
+        clearLongPress()
+        if (cell) {
+            e.preventDefault()
+            e.stopPropagation()
+            selectWordAt(cell)
+            gesture = 'word'
+        }
+        return
+    }
+    // 有选区时点击别处:先取消选择(不阻止本次点击的聚焦/操作)。
+    if (term.hasSelection()) term.clearSelection()
+    gesture = 'pending'
+    selectAnchor = null
+    clearLongPress()
+    longPressTimer = setTimeout(() => {
+        longPressTimer = null
+        if (gesture !== 'pending' || !term) return
+        const cell = cellFromClient(lastTouchX, lastTouchY)
+        if (!cell) return
+        gesture = 'select'
+        selectAnchor = cell
+        selectRange(cell, cell)
+        // 阻止系统在长按后弹出原生文本选择菜单(网页选区不参与)。
+        window.getSelection()?.removeAllRanges()
+    }, LONG_PRESS_MS)
+}
+
+function onTouchMove(e: TouchEvent): void {
+    if (watchMode || !term) return
+    if (gesture === 'select' || gesture === 'word') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (gesture === 'select' && selectAnchor && e.touches.length === 1) {
+            const touch = e.touches[0]
+            lastTouchX = touch.clientX
+            lastTouchY = touch.clientY
+            const cell = cellFromClient(touch.clientX, touch.clientY)
+            if (cell) selectRange(selectAnchor, cell)
+        }
+        return
+    }
+    if (e.touches.length !== 1) {
+        clearLongPress()
+        gesture = 'scroll'
+        return
+    }
+    const touch = e.touches[0]
+    lastTouchX = touch.clientX
+    lastTouchY = touch.clientY
+    if (
+        gesture === 'pending' &&
+        Math.hypot(touch.clientX - touchStartX, touch.clientY - touchStartY) > SCROLL_CANCEL_PX
+    ) {
+        clearLongPress()
+        gesture = 'scroll'
+    }
+}
+
+function onTouchEnd(e: TouchEvent): void {
+    if (watchMode || !term) return
+    clearLongPress()
+    if (gesture === 'select') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (selectAnchor && e.changedTouches.length > 0) {
+            const touch = e.changedTouches[0]
+            const cell = cellFromClient(touch.clientX, touch.clientY)
+            if (cell) selectRange(selectAnchor, cell)
+        }
+        gesture = 'idle'
+        selectAnchor = null
+        lastTap = null
+        return
+    }
+    if (gesture === 'word') {
+        // 第二次点击的抬起:阻止浏览器把它合成 click。
+        e.preventDefault()
+        e.stopPropagation()
+        gesture = 'idle'
+        lastTap = null
+        return
+    }
+    if (gesture === 'pending' && e.changedTouches.length > 0) {
+        const touch = e.changedTouches[0]
+        lastTap = { time: Date.now(), x: touch.clientX, y: touch.clientY }
+    } else if (gesture === 'scroll') {
+        lastTap = null
+    }
+    gesture = 'idle'
+    selectAnchor = null
+}
+
+function onTouchCancel(): void {
+    clearLongPress()
+    gesture = 'idle'
+    selectAnchor = null
+}
+
+// 长按期间浏览器可能在 ~500ms 触发 contextmenu(桌面 Chrome 模拟/Android);
+// 只拦触屏长按产生的菜单,不改变鼠标右键行为。
+function onTerminalContextMenu(e: Event): void {
+    if (gesture === 'select' || gesture === 'word' || Date.now() - lastTouchStartAt < 800) {
+        e.preventDefault()
+        e.stopPropagation()
+    }
 }
 
 function info() {
@@ -332,7 +717,7 @@ function setPreferences(_value: object) {
 }
 
 function onInput(callback: (input: string) => void) {
-  term?.onData((data) => callback(data))
+  inputSubs.push(callback)
 }
 
 function onResize(callback: (columns: number, rows: number) => void) {
@@ -420,6 +805,11 @@ defineExpose({
   info,
   write,
   fitToGeometry,
+  sendKey,
+  pasteText,
+  pasteImages,
+  getSelectionText,
+  clearSelection,
   setWindowTitle,
   setPreferences,
   onInput,

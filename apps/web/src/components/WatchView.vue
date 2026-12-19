@@ -24,7 +24,11 @@
       <a class="watch-btn watch-btn-link" href="#/">{{ t('watch.openOwn') }}</a>
     </header>
 
-    <div class="watch-body">
+    <div
+      class="watch-body"
+      @touchstart.capture="onBodyTouch"
+      @touchmove.capture="onBodyTouch"
+    >
       <div class="watch-terminal">
         <Terminal ref="termRef" mode="watch" @title="onTerminalTitle" />
       </div>
@@ -77,6 +81,14 @@ let attempt = 0
 let retryTimer: number | null = null
 let copiedTimer: number | null = null
 let resizeTimer: number | null = null
+let narrowMq: MediaQueryList | null = null
+
+// 窄屏观看页:画面放不下时由 .watch-terminal 自己做双轴平移。xterm 的
+// viewport 会监听 touchstart/touchmove 并取消默认行为(滚动回滚),会在
+// 这里把它挡在捕获阶段,让浏览器原生平移滚动容器而不是被 xterm 吞掉。
+function onBodyTouch(e: TouchEvent) {
+    if (window.matchMedia?.('(max-width: 640px)').matches) e.stopPropagation()
+}
 
 const statusText = computed(() => {
     switch (phase.value) {
@@ -272,6 +284,12 @@ onMounted(async () => {
         return
     }
     window.addEventListener('resize', scheduleFit)
+    try {
+        narrowMq = window.matchMedia('(max-width: 640px)')
+        narrowMq.addEventListener?.('change', scheduleFit)
+    } catch {
+        narrowMq = null
+    }
 
     // 先确认会话存在:链接拼错 → invalid;已销毁/进程已退出 → ended;
     // 探测失败只说明服务端暂时不可达,照常连 WS(失败后按退避重试)。
@@ -293,6 +311,7 @@ onBeforeUnmount(() => {
     if (copiedTimer != null) window.clearTimeout(copiedTimer)
     if (resizeTimer != null) window.clearTimeout(resizeTimer)
     window.removeEventListener('resize', scheduleFit)
+    narrowMq?.removeEventListener?.('change', scheduleFit)
     ws?.close()
     ws = null
     clearThemeOverride()
@@ -306,6 +325,7 @@ onBeforeUnmount(() => {
     inset: 0;
     display: flex;
     flex-direction: column;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
     background: var(--bg-terminal, #1f1f1f);
 }
 
@@ -412,6 +432,44 @@ onBeforeUnmount(() => {
        因为盒子略小就触发降字号,同一窗口尺寸下两页的字符格完全一致。 */
     inset: calc(var(--term-cell-w) / 2) 0 calc(var(--term-cell-w) / 2) calc(var(--term-cell-w) / 2);
     overflow: hidden;
+}
+
+/* 窄屏(≤640px):不裁剪,整屏字号下限 8px;放不下的部分双轴平移查看。
+   由 Terminal.fitToGeometry 把终端铺到栅格尺寸,这里只负责滚动与手势。 */
+@media (max-width: 640px) {
+    .watch-terminal {
+        overflow: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-x pan-y;
+        scrollbar-width: thin;
+    }
+
+    .watch-badge,
+    .watch-size {
+        display: none;
+    }
+
+    .watch-bar {
+        gap: 6px;
+        padding: 0 8px;
+    }
+}
+
+/* 触控目标:复制图标按钮与"打开我的终端"至少 40px 高/宽。 */
+@media (max-width: 640px), (pointer: coarse) {
+    .watch-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--tap-min);
+        padding: 0 12px;
+    }
+
+    .watch-copy {
+        min-width: var(--tap-min);
+        padding: 0;
+    }
 }
 
 .watch-notice {

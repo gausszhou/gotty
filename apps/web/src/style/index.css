@@ -96,12 +96,51 @@
     --font-size-md: 13px;
     --font-size-lg: 15px;
     --icon-size: 14px;
+    /* 触控尺寸:桌面保持鼠标尺寸,粗指针/窄屏在下方媒体查询里放大到 40px。
+       --tap-lg 用于按键栏/长按菜单这类行高固定的触控项。 */
+    --tap-min: 26px;
+    --tap-lg: 44px;
+    --btn-h: 28px;
+    --input-font-size: var(--font-size-md);
+    /* 安全区:刘海/Home 条。键盘弹出时(html[data-kb])底边归零,
+       避免键盘上方多出一条 Home 条高度的空白。 */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
     --gap-xs: 2px;
     --gap-sm: 6px;
     --gap-md: 8px;
     --gap-lg: 10px;
     --z-notice: 5;           /* 终端内短暂状态提示:高于内容,低于断开浮层 */
+    --z-pane-overlay: 10;    /* 终端 pane 内的断开弹窗 */
+    --z-paste: 12;           /* 粘贴兜底弹窗:盖过断开弹窗 */
+    --z-overlay: 1000;       /* 抽屉 / 居中弹窗遮罩 */
+    --z-menu: 1100;          /* 页签长按菜单:盖过抽屉遮罩 */
     --transition-fast: 0.1s;  /* VSCode 页签是 background-color 100ms linear */
+}
+
+html[data-kb='1'] {
+    --safe-bottom: 0px;
+}
+
+/* 窄屏或粗指针(手机/平板触控):控件高度放大到可触控尺寸,
+   输入框用 16px 防 iOS 聚焦时自动放大页面。 */
+@media (max-width: 640px), (pointer: coarse) {
+    :root {
+        --bar-h: 40px;
+        --tap-min: 40px;
+        --btn-h: 40px;
+        --input-font-size: 16px;
+    }
+
+    /* iOS Safari:输入控件字号 <16px 时聚焦会自动放大页面。全局兜底,
+       新加的输入框不必每个组件各写一遍。 */
+    input,
+    select,
+    textarea {
+        font-size: var(--input-font-size) !important;
+    }
 }
 
 [data-theme='light'] {
@@ -182,9 +221,18 @@ html, body {
     align-items: center;
     /* 动作按钮始终贴右;左侧若放状态文字(端口映射)由 flex:1 顶开 */
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 10px;
-    padding: 10px 16px;
+    padding: 10px 16px calc(10px + var(--safe-bottom));
     border-top: 1px solid var(--border-dialog);
+}
+
+@media (max-width: 640px) {
+    /* 窄屏上状态文字单独占一行,按钮不被挤窄。 */
+    .drawer-footer .footer-msg,
+    .drawer-footer .dirty {
+        flex-basis: 100%;
+    }
 }
 
 .primary-btn,
@@ -193,7 +241,7 @@ html, body {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    height: 28px;
+    height: var(--btn-h);
     border-radius: var(--radius-md);
     font-family: inherit;
     font-size: var(--font-size-sm);

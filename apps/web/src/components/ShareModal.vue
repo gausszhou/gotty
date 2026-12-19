@@ -105,16 +105,18 @@ async function copy() {
 .share-overlay {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: var(--z-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right))
+        calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
     background: var(--overlay);
 }
 
 .share-dialog {
     width: 440px;
-    max-width: calc(100vw - 32px);
+    max-width: 100%;
     background: var(--bg-dialog, #252526);
     color: var(--fg, #cccccc);
     border: 1px solid var(--border, #3c3c3c);
@@ -228,5 +230,31 @@ async function copy() {
     margin: 0;
     font-size: 12px;
     color: #f14c4c;
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+    .share-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+
+    .share-copy {
+        width: var(--tap-min);
+        min-height: var(--tap-min);
+    }
+
+    .share-link {
+        min-height: var(--tap-min);
+    }
+}
+
+@media (max-width: 640px) {
+    .share-dialog {
+        width: 100%;
+    }
 }
 </style>

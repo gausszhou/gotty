@@ -34,9 +34,11 @@
       v-if="settingsOpen"
       :theme="themePref"
       :lang="langPref"
+      :font-size="fontSizePref"
       @close="settingsOpen = false"
       @theme="onThemeSelect"
       @lang="onLangSelect"
+      @font-size="onFontSizeSelect"
       @title-saved="onPageTitleSaved"
     />
 
@@ -89,6 +91,7 @@ import NetworkInfoModal from './components/NetworkInfoModal.vue'
 import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
 import { applyLang, currentLangPref, notifyLangChange, t, type LangPref } from './utils/i18n'
+import { applyFontSizePref, currentFontSizePref, notifyFontSizeChange, type FontSize } from './utils/fontSize'
 import {
     loadManifest, upsertManifest, touchManifest, removeFromManifest, generateSessionID, findManifestEntry,
     type ManifestEntry,
@@ -107,6 +110,9 @@ const themePref = ref<ThemePref>(currentThemePref())
 // 当前语言偏好(zh/en/system,默认 system 跟随系统/浏览器语言)。同上,
 // main.ts 已在 mount 前 applyLang;这里同步初值只为高亮"跟随系统"那一项。
 const langPref = ref<LangPref>(currentLangPref())
+// 终端字号偏好(12/14/16px,默认 14)。main.ts 已在 mount 前写入 --term-font-size;
+// 这里同步初值供设置抽屉高亮当前项。
+const fontSizePref = ref<FontSize>(currentFontSizePref())
 // 设置弹窗可见性(右上角 ⚙ 打开,收纳主题 + 语言切换)
 const settingsOpen = ref(false)
 // 端口映射弹窗可见性(顶部栏 Network 图标,独立于设置)
@@ -128,6 +134,12 @@ function onThemeSelect(pref: ThemePref) {
 function onLangSelect(pref: LangPref) {
     langPref.value = pref
     notifyLangChange(applyLang(pref))
+}
+
+// 字号选择:写 --term-font-size + localStorage,再广播让各终端更新字号并 refit。
+function onFontSizeSelect(size: FontSize) {
+    fontSizePref.value = size
+    notifyFontSizeChange(applyFontSizePref(size))
 }
 
 // 页面标题:设置弹窗保存成功后应用为浏览器标签页标题;
@@ -383,7 +395,12 @@ body {
     display: flex;
     flex-direction: column;
     height: 100vh;
-    width: 100vw;
+    height: 100dvh;
+    /* 移动端软键盘避让:utils/viewport.ts 写入实际可见高度;桌面回退 100dvh。 */
+    height: var(--app-h, 100dvh);
+    width: 100%;
+    /* 刘海/Home 条安全区:内容不贴进不可点击区域。 */
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
     background: var(--bg-app);
     overflow: hidden;
 }

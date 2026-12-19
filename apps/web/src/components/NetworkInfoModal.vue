@@ -111,16 +111,18 @@ onBeforeUnmount(() => {
 .net-overlay {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: var(--z-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
+    padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right))
+        calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
     background: var(--overlay);
 }
 
 .net-dialog {
     width: 360px;
-    max-width: calc(100vw - 32px);
+    max-width: 100%;
     background: var(--bg-dialog, #202020);
     color: var(--fg, #cccccc);
     border: 1px solid var(--border-dialog, #313131);
@@ -220,5 +222,35 @@ onBeforeUnmount(() => {
     font-size: 11px;
     line-height: 1.6;
     color: var(--fg-2, #9d9d9d);
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+    .net-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+}
+
+@media (max-width: 640px) {
+    .net-dialog {
+        width: 100%;
+    }
+
+    .net-header {
+        padding: 8px 12px;
+    }
+
+    .net-grid {
+        padding: 12px;
+        gap: 8px;
+    }
+
+    .net-hint {
+        padding: 0 12px 12px;
+    }
 }
 </style>

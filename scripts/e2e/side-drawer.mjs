@@ -185,8 +185,12 @@ await sleep(250)
 const settingsBox = await evalJS(drawerBox)
 check(settingsBox?.w === 440, '设置抽屉宽 440px', JSON.stringify(settingsBox))
 check(await evalJS(`document.activeElement?.hasAttribute('data-autofocus')`), '设置抽屉初始焦点在主题选项')
-const sections = await evalJS(`document.querySelectorAll('.settings-section').length`)
-check(sections === 3, '设置抽屉包含主题/语言/页面标题三段', String(sections))
+const sections = await evalJS(`[...document.querySelectorAll('.settings-section .settings-label')].map(e => e.textContent.trim())`)
+check(
+    JSON.stringify(sections) === JSON.stringify(['主题', '语言', '终端字号', '页面标题']),
+    '设置抽屉包含主题/语言/终端字号/页面标题四段',
+    JSON.stringify(sections),
+)
 
 // 底部动作条:取消 + 确定,贴右下;没有单独的"保存"按钮
 const sFooter = await evalJS(`(() => {

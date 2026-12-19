@@ -71,7 +71,7 @@
                   :placeholder="t('forwards.namePlaceholder')"
                 />
               </td>
-              <td class="mono">
+              <td class="mono col-port">
                 <input
                   v-model="editDraft.listen"
                   class="field field-port"
@@ -107,7 +107,7 @@
                 <span class="row-name" :class="{ muted: !entry.row.name.trim() }">{{ nameOf(entry.row) }}</span>
                 <span v-if="riskLabel(entry.row)" class="risk-flag" :title="t('forwards.riskTip')">!</span>
               </td>
-              <td class="mono">
+              <td class="mono col-port">
                 {{ portToText(entry.row.listen)
                 }}<span class="arrow">→</span>{{ portToText(entry.row.target) }}
               </td>
@@ -1018,5 +1018,234 @@ async function save() {
     color: var(--warning);
     font-size: var(--font-size-xs);
     white-space: nowrap;
+}
+
+/* ── 触控尺寸(平板/手机):行内按钮与输入框放大到触控目标尺寸 ── */
+@media (pointer: coarse) {
+    .forwards-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+
+    .row-btn {
+        width: var(--tap-min);
+        height: var(--tap-min);
+    }
+
+    .text-btn {
+        height: var(--tap-min);
+        padding: 0 12px;
+        font-size: var(--font-size-sm);
+    }
+
+    .field {
+        height: var(--tap-min);
+    }
+
+    .search-box {
+        height: var(--tap-min);
+    }
+
+    .filter select {
+        height: var(--tap-min);
+    }
+
+    .toolbar-row > .primary-btn {
+        height: var(--tap-min);
+        padding: 0 12px;
+    }
+
+    .col-actions {
+        width: auto;
+    }
+}
+
+/* ── 窄屏(≤640px):4 列表格改成每规则一张竖排卡片 ──
+   名称行(name + 状态点)/ 监听→目标行 / 操作行;编辑态同样竖排,
+   两个端口输入框并排铺满一行。 */
+@media (max-width: 640px) {
+    .forwards-header {
+        padding: 8px 12px;
+    }
+
+    .forwards-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+
+    .toolbar {
+        padding: 10px 12px;
+    }
+
+    .toolbar-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .search-box {
+        flex: 1 1 auto;
+        height: var(--tap-min);
+    }
+
+    .filter {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .filter select {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: var(--tap-min);
+    }
+
+    .toolbar-row > .primary-btn {
+        width: 100%;
+        height: var(--tap-min);
+        padding: 0 12px;
+    }
+
+    .list-meta {
+        flex-wrap: wrap;
+        row-gap: 4px;
+    }
+
+    .meta-addr {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .table-wrap {
+        padding: 10px 12px;
+    }
+
+    .forwards-table {
+        display: block;
+    }
+
+    .forwards-table thead {
+        display: none;
+    }
+
+    .forwards-table tbody {
+        display: block;
+    }
+
+    .forwards-table tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'name status'
+            'port port'
+            'actions actions';
+        align-items: start;
+        gap: 6px 8px;
+        margin: 0 0 10px;
+        padding: 10px 12px;
+        background: var(--bg-dialog);
+        border: 1px solid var(--border-dialog);
+        border-radius: var(--radius-md);
+    }
+
+    .forwards-table td {
+        display: block;
+        padding: 0 !important;
+        border: none;
+        white-space: normal;
+    }
+
+    .forwards-table tbody tr:hover td {
+        background: transparent;
+    }
+
+    .forwards-table tbody tr:hover {
+        background: var(--bg-list-hover);
+    }
+
+    .edit-row td {
+        background: transparent;
+    }
+
+    .col-status {
+        grid-area: status;
+        width: auto;
+        justify-self: end;
+        padding-top: 4px !important;
+    }
+
+    .col-name {
+        grid-area: name;
+        width: auto;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .col-port {
+        grid-area: port;
+        text-align: left !important;
+        white-space: normal;
+        padding-right: 0 !important;
+    }
+
+    .col-actions {
+        grid-area: actions;
+        width: auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        text-align: left !important;
+    }
+
+    .row-btn {
+        width: var(--tap-min);
+        height: var(--tap-min);
+    }
+
+    .text-btn {
+        height: var(--tap-min);
+        padding: 0 12px;
+        font-size: var(--font-size-sm);
+    }
+
+    .field {
+        height: var(--tap-min);
+    }
+
+    .field-name {
+        min-width: 0;
+    }
+
+    .edit-row .col-port {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .edit-row .field-port {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+    }
+
+    .edit-actions {
+        width: 100%;
+    }
+
+    .edit-actions .text-btn {
+        flex: 1 1 0;
+    }
+
+    .empty-cell {
+        grid-column: 1 / -1;
+        padding: 24px 8px !important;
+    }
 }
 </style>

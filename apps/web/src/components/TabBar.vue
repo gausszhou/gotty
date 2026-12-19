@@ -20,6 +20,11 @@
       @click="open(item)"
       @dragstart="onDragStart($event, item.session.id)"
       @dragend="onDragEnd"
+      @pointerdown="onTabPointerDown($event, item)"
+      @pointermove="onTabPointerMove"
+      @pointerup="onTabPointerUp"
+      @pointercancel="onTabPointerCancel"
+      @contextmenu="onTabContextMenu"
     >
       <span class="state-dot" :class="stateClass(item.session)"></span>
       <span class="tab-title">{{ item.title }}</span>
@@ -36,7 +41,8 @@
         :title="t('tab.latency')"
         @click="emit('network')"
       >
-        {{ latency }}ms
+        <span class="net-text">{{ latency }}ms</span>
+        <span class="net-dot" aria-hidden="true"></span>
       </button>
       <button
         v-if="activeSessionId"
@@ -61,11 +67,48 @@
         <Settings :size="15" />
       </button>
     </div>
+
+    <!-- 触屏页签排序菜单:HTML5 拖拽在触屏上不触发、横向拖动又归滚动,
+         长按 500ms 弹出小菜单做左移/右移/关闭。 -->
+    <Teleport to="body">
+      <div v-if="tabMenu" class="tab-menu-overlay" @pointerdown.self="closeTabMenu">
+        <div
+          class="tab-menu"
+          role="menu"
+          :aria-label="t('tab.menuLabel')"
+          :style="{ left: tabMenu.left + 'px', top: tabMenu.top + 'px' }"
+        >
+          <button
+            type="button"
+            class="tab-menu-item"
+            role="menuitem"
+            data-menu="left"
+            :disabled="!canMove(tabMenu.id, -1)"
+            @click="moveTab(tabMenu.id, -1)"
+          >{{ t('tab.moveLeft') }}</button>
+          <button
+            type="button"
+            class="tab-menu-item"
+            role="menuitem"
+            data-menu="right"
+            :disabled="!canMove(tabMenu.id, 1)"
+            @click="moveTab(tabMenu.id, 1)"
+          >{{ t('tab.moveRight') }}</button>
+          <button
+            type="button"
+            class="tab-menu-item danger"
+            role="menuitem"
+            data-menu="close"
+            @click="closeFromTabMenu(tabMenu.id)"
+          >{{ t('tab.destroy') }}</button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { Network, Settings, Share2 } from 'lucide-vue-next'
 import { destroySession, type SessionInfo } from '../utils/api'
 import { removeFromManifest, type ManifestEntry } from '../utils/manifest'
@@ -225,6 +268,125 @@ function onDragEnd() {
     resetDrag()
 }
 
+// ── 触屏:长按页签弹出操作菜单 ──
+// 鼠标按下不启动定时器(桌面仍是 HTML5 拖拽,长按鼠标不会意外弹菜单)。
+const TAB_LONG_PRESS_MS = 500
+const TAB_MOVE_CANCEL_PX = 8
+const tabMenu = ref<{ id: string; left: number; top: number } | null>(null)
+let longPressTimer: number | null = null
+let longPressId: string | null = null
+let longPressX = 0
+let longPressY = 0
+let lastTouchAt = 0
+
+function clearTabLongPress() {
+    if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer)
+        longPressTimer = null
+    }
+    longPressId = null
+}
+
+function onTabPointerDown(e: PointerEvent, item: { session: SessionInfo }) {
+    if (e.pointerType === 'mouse') return
+    // 关闭按钮上的按下不当作长按排序
+    if ((e.target as HTMLElement).closest('.tab-close')) return
+    lastTouchAt = Date.now()
+    longPressX = e.clientX
+    longPressY = e.clientY
+    clearTabLongPress()
+    longPressId = item.session.id
+    longPressTimer = window.setTimeout(() => {
+        longPressTimer = null
+        const id = longPressId
+        longPressId = null
+        if (!id) return
+        // 长按结束后浏览器会补发 click:吞掉它,避免误切页签
+        suppressClickUntil = Date.now() + 800
+        openTabMenu(id)
+    }, TAB_LONG_PRESS_MS)
+}
+
+function onTabPointerMove(e: PointerEvent) {
+    if (longPressTimer === null) return
+    if (Math.hypot(e.clientX - longPressX, e.clientY - longPressY) > TAB_MOVE_CANCEL_PX) clearTabLongPress()
+}
+
+function onTabPointerUp() {
+    // tap 结束:没到长按时间就取消;长按已触发时 longPressTimer 已是 null
+    if (tabMenu.value) suppressClickUntil = Date.now() + 400
+    clearTabLongPress()
+}
+
+function onTabPointerCancel() {
+    clearTabLongPress()
+}
+
+function onTabContextMenu(e: MouseEvent) {
+    // 长按(触屏)产生的系统菜单不弹出;鼠标右键保持原生行为
+    if (Date.now() - lastTouchAt < 800) {
+        e.preventDefault()
+        e.stopPropagation()
+    }
+}
+
+function openTabMenu(id: string) {
+    const bar = barEl.value
+    const tabEl = (bar?.querySelector(`.tab[data-session-id="${id}"]`) as HTMLElement | null) ?? null
+    const rect = tabEl?.getBoundingClientRect() ?? { left: 8, bottom: 40 }
+    const MENU_W = 176
+    const MENU_H = 3 * 44 + 10
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - MENU_W - 8))
+    const top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - MENU_H - 8))
+    tabMenu.value = { id, left, top }
+}
+
+function closeTabMenu() {
+    tabMenu.value = null
+}
+
+function canMove(id: string, dir: -1 | 1): boolean {
+    const ids = displayList.value.map((d) => d.session.id)
+    const from = ids.indexOf(id)
+    if (from < 0) return false
+    const to = from + dir
+    return to >= 0 && to < ids.length
+}
+
+// moveTab 把页签左/右移一位:写 localStorage 顺序(与桌面拖拽同一份数据)。
+function moveTab(id: string, dir: -1 | 1) {
+    const ids = displayList.value.map((d) => d.session.id)
+    const from = ids.indexOf(id)
+    const to = from + dir
+    if (from < 0 || to < 0 || to >= ids.length) {
+        closeTabMenu()
+        return
+    }
+    ids.splice(from, 1)
+    ids.splice(to, 0, id)
+    tabOrder.value = ids
+    saveTabOrder(ids)
+    logger.info('tab', 'menu move session=%s %d -> %d', id, from, to)
+    closeTabMenu()
+}
+
+function closeFromTabMenu(id: string) {
+    const item = displayList.value.find((d) => d.session.id === id)
+    closeTabMenu()
+    if (item) void destroy(item.session)
+}
+
+function onWindowTabMenuKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && tabMenu.value) {
+        e.stopPropagation()
+        closeTabMenu()
+    }
+}
+
+onMounted(() => {
+    window.addEventListener('keydown', onWindowTabMenuKey)
+})
+
 function resetDrag() {
     dragId.value = null
     dropIndex.value = null
@@ -233,10 +395,12 @@ function resetDrag() {
 onBeforeUnmount(() => {
     dragId.value = null
     dropIndex.value = null
+    clearTabLongPress()
+    window.removeEventListener('keydown', onWindowTabMenuKey)
 })
 
 function open(item: { session: SessionInfo; title: string }) {
-    if (Date.now() < suppressClickUntil) return // 吞掉拖拽结束后的补发 click
+    if (tabMenu.value || Date.now() < suppressClickUntil) return // 吞掉拖拽/长按后的补发 click
     if (item.session.state === 'destroyed' || item.session.exited) return
     emit('open', { session: item.session, title: item.title })
 }
@@ -358,6 +522,19 @@ function stateClass(s: SessionInfo): string {
     flex: 0 0 auto;
 }
 
+.net-text {
+    display: inline;
+}
+
+/* 窄屏/粗指针下延迟文字收成一个分级色点(点击仍打开网络信息弹窗) */
+.net-dot {
+    display: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
 .net-status:hover {
     background: var(--hover-toolbar);
 }
@@ -438,8 +615,8 @@ function stateClass(s: SessionInfo): string {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 26px;
-    height: 26px;
+    min-width: var(--tap-min);
+    height: var(--tap-min);
     padding: 0 6px;
     background: none;
     border: none;
@@ -453,5 +630,97 @@ function stateClass(s: SessionInfo): string {
 .icon-btn:hover {
     background: var(--hover-toolbar);
     color: var(--fg-bright);
+}
+
+/* ── 移动端(窄屏或粗指针):40px 触控目标 + 紧凑页签 ── */
+@media (max-width: 640px), (pointer: coarse) {
+    .tab {
+        padding: 0 4px;
+        gap: 2px;
+        min-width: 100px;
+        max-width: 160px;
+    }
+
+    .tab-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+
+    .tab-actions {
+        padding: 0 2px;
+        gap: 0;
+    }
+
+    .net-status {
+        justify-content: center;
+        min-width: var(--tap-min);
+        height: var(--tap-min);
+        padding: 0 6px;
+    }
+
+    .net-text {
+        display: none;
+    }
+
+    .net-dot {
+        display: inline-block;
+    }
+}
+
+/* ── 触屏长按页签的排序菜单(Teleport 到 body,不受页签栏 overflow 裁剪) ── */
+.tab-menu-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-menu);
+    background: transparent;
+}
+
+.tab-menu {
+    position: fixed;
+    width: 176px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--bg-dialog);
+    border: 1px solid var(--border-dialog);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-overlay);
+}
+
+.tab-menu-item {
+    display: flex;
+    align-items: center;
+    height: var(--tap-lg);
+    padding: 0 12px;
+    background: none;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: var(--fg);
+    font-family: var(--font-ui);
+    font-size: var(--font-size-md);
+    line-height: 1.4;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.tab-menu-item:hover:not(:disabled),
+.tab-menu-item:active:not(:disabled) {
+    background: var(--bg-list-hover);
+    color: var(--fg-bright);
+}
+
+.tab-menu-item:disabled {
+    color: var(--fg-disabled);
+    cursor: default;
+}
+
+.tab-menu-item.danger {
+    color: var(--error);
 }
 </style>

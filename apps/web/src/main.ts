@@ -7,6 +7,8 @@ import WatchView from './components/WatchView.vue'
 import './style/index.css'
 import { applyTheme, currentThemePref, watchSystemTheme } from './utils/theme'
 import { applyLang, currentLangPref, watchSystemLang } from './utils/i18n'
+import { applyFontSizePref, currentFontSizePref, watchFontSizeStorage } from './utils/fontSize'
+import { installViewportHeight } from './utils/viewport'
 
 // 捕获/截图专用渲染页与用户日常多会话管理页分离:
 //   /              日常页(TabBar + 清单 + 轮询)
@@ -31,6 +33,13 @@ watchSystemTheme()
 // 放在 mount 前,首帧文案就是正确语言,不会"先中文再变英文"。
 applyLang(currentLangPref())
 watchSystemLang()
+
+// 终端字号偏好(默认 14px):写 --term-font-size,Terminal.vue 启动时读取。
+applyFontSizePref(currentFontSizePref())
+watchFontSizeStorage()
+
+// 移动端软键盘避让:把实际可见高度写进 --app-h(桌面环境直接跳过)。
+installViewportHeight()
 
 // 按 fullPath 作为 key:hash 路由下同组件的参数变化(如从一个观看链接切到
 // 另一个)不会重建组件,而 WatchView/CaptureView 的 sid 在 setup 时取一次 ——

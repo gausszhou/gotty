@@ -53,6 +53,21 @@
         </div>
       </div>
 
+      <!-- 终端字号:12/14/16px,默认 14。写 localStorage 偏好 + --term-font-size;
+           确定后由 App 广播,各终端立即更新字号并重新 fit。 -->
+      <div class="settings-section">
+        <div class="settings-label">{{ t('settings.fontSize') }}</div>
+        <div class="settings-options">
+          <button
+            v-for="size in FONT_SIZES"
+            :key="size"
+            class="option-btn"
+            :class="{ active: draftFontSize === size }"
+            @click="selectFontSize(size)"
+          >{{ size }}px</button>
+        </div>
+      </div>
+
       <!-- 页面标题:部署级设置,服务端持久化,显示在浏览器标签页 -->
       <div class="settings-section">
         <div class="settings-label">{{ t('settings.pageTitle') }}</div>
@@ -86,6 +101,7 @@ import { t } from '../utils/i18n'
 import { getPageTitle, setPageTitle } from '../utils/api'
 import type { ThemePref } from '../utils/theme'
 import type { LangPref } from '../utils/i18n'
+import { FONT_SIZES, type FontSize } from '../utils/fontSize'
 import SideDrawer from './SideDrawer.vue'
 
 const props = defineProps<{
@@ -94,6 +110,8 @@ const props = defineProps<{
     // 当前语言偏好(zh/en/system)。注意是**偏好**不是解析后的语言 ——
     // 高亮"跟随系统"需要它,解析后的语言由 i18n 的 lang ref 提供。
     lang: LangPref
+    // 终端字号偏好(12/14/16px)
+    fontSize: FontSize
 }>()
 
 const emit = defineEmits<{
@@ -102,6 +120,8 @@ const emit = defineEmits<{
     (e: 'theme', theme: ThemePref): void
     // 请求切换语言偏好,App 负责 applyLang + notifyLangChange
     (e: 'lang', lang: LangPref): void
+    // 请求切换终端字号,App 负责 applyFontSizePref + notifyFontSizeChange
+    (e: 'font-size', size: FontSize): void
     // 页面标题已保存(服务端规范化后的值),App 负责应用 document.title
     (e: 'title-saved', title: string): void
 }>()
@@ -114,6 +134,7 @@ function close() {
 // 不会出现"主题已经变了但点了取消"的半提交状态。
 const draftTheme = ref<ThemePref>(props.theme)
 const draftLang = ref<LangPref>(props.lang)
+const draftFontSize = ref<FontSize>(props.fontSize)
 
 function selectTheme(theme: ThemePref) {
     draftTheme.value = theme
@@ -124,6 +145,10 @@ function selectTheme(theme: ThemePref) {
 // (此后不再跟随系统)。
 function selectLang(l: LangPref) {
     draftLang.value = l
+}
+
+function selectFontSize(size: FontSize) {
+    draftFontSize.value = size
 }
 
 // ── 页面标题 ──
@@ -170,6 +195,7 @@ async function confirm() {
     }
     if (draftTheme.value !== props.theme) emit('theme', draftTheme.value)
     if (draftLang.value !== props.lang) emit('lang', draftLang.value)
+    if (draftFontSize.value !== props.fontSize) emit('font-size', draftFontSize.value)
     close()
 }
 
@@ -315,4 +341,23 @@ async function confirm() {
     color: var(--net-bad);
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+    .settings-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--tap-min);
+        min-height: var(--tap-min);
+        padding: 0;
+    }
+
+    .option-btn {
+        min-height: var(--tap-min);
+        padding: 10px 0;
+    }
+
+    .title-input {
+        height: var(--btn-h);
+    }
+}
 </style>
