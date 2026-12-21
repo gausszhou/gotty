@@ -44,9 +44,17 @@ func (server *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	acceptOpts := &websocket.AcceptOptions{
 		Subprotocols: terminal.Protocols,
-	})
+	}
+	if server.options.WSCompress {
+		// Context takeover keeps the 32 KB deflate window across messages:
+		// TUI full-screen redraws repeat most of the previous frame, and
+		// smaller chunks (>128B) are compressed too (no-context has a 512B
+		// threshold). Browsers without permessage-deflate stay uncompressed.
+		acceptOpts.CompressionMode = websocket.CompressionContextTakeover
+	}
+	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		log.Printf("Failed to accept websocket from %s: %s", r.RemoteAddr, err)
 		return

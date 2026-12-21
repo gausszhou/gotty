@@ -1,6 +1,6 @@
 # WebSocket 连接复用与二进制路由协议设计
 
-> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-15 补 `'T'` Theme 帧：驱动页面主题同步到只读观看页；2026-12-21 弱网 P0：网络断线自动指数退避重连（无需 `--reconnect`）、online/可见立即恢复、抢占/销毁抑制不复活、WS 握手与 Attach 各 10s 超时；同日 P1：已附着进程退出发 `'E'` `0x03` 即时清理页签/视图，全视图已附着时 status 轮询自适应拉长到约 15s；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
+> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-15 补 `'T'` Theme 帧：驱动页面主题同步到只读观看页；2026-12-21 弱网 P0：网络断线自动指数退避重连（无需 `--reconnect`）、online/可见立即恢复、抢占/销毁抑制不复活、WS 握手与 Attach 各 10s 超时；同日 P1：已附着进程退出发 `'E'` `0x03` 即时清理页签/视图，全视图已附着时 status 轮询自适应拉长到约 15s，浏览器 WS 默认协商 permessage-deflate（`--ws-compress`，默认开，关闭用 `--ws-compress=false`）；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
 > 关联：`docs/design/feat-architecture.md` §5.2（WebSocket 附着）、§6（二进制协议）
 
 ## 1. 背景与动机
@@ -271,6 +271,7 @@ components/TerminalPane.vue   改用全局 multiplexer.attach(sid) 建立通道,
 | 重连时服务端不可达 | 会话探测分三态（§2.5）：**确认**会话已消失才判 gone；探测失败/超时只退避重试（0.5s 起、上限 30s、带抖动），不判死 |
 | 被抢占 / close 1013 / 会话已销毁或进程退出 | 不自动重连；被抢占/已销毁/已退出通道不会在整条 WS 重开时被 reattach 复活；被抢占仍保留手动重连按钮 |
 | 会话进程自行退出（已附着） | 服务端在同一 WS 通道发 `'E' 0x03`；前端立即移除清单与视图，不等 status 轮询（全视图已附着时轮询会拉长到约 15s） |
+| WebSocket 压缩（`--ws-compress`，默认开） | 协商 RFC 7692 `permessage-deflate`（ContextTakeover；>128B 的消息压缩）；不支持扩展的浏览器/被 `--ws-compress=false` 关闭时自动明文二进制；对多路复用与 viewer 通道同样生效 |
 | WS 握手/重连建连超时（10s） | 丢弃该 socket、清理 connectPromise、按断线处理并排退避重试 |
 | Attach 等 Ack 超时（10s） | 结清 pending Promise、回到断开态并排退避重试；晚到 ack 不会重复 resolve/泄漏 pending |
 | 半开连接（对端已消失，TCP 无 FIN） | 双向都能发现：客户端连续 3 个应用层心跳无 Pong（前台约 15s）主动断开；服务端用控制帧 ping（10s/10s/连续 2 次）判定，关闭连接后会话回 IDLE、`--timeout` 恢复生效（§2.6） |

@@ -22,4 +22,7 @@ func TestDefaultAddressIsLoopback(t *testing.T) {
 	if opts.Port != "9049" {
 		t.Fatalf("default port = %q, want 9049", opts.Port)
 	}
+	if !opts.WSCompress {
+		t.Fatal("WebSocket compression should default to enabled")
+	}
 }

@@ -66,6 +66,7 @@ curl -X POST localhost:9049/api/sessions -d '{"command": "top"}'   # 显式命�
 | `--title-file` | 页面标题持久化文件（默认 `~/.gotty/title.json`，空 = 仅内存） |
 | `--forwards-file` | 端口映射持久化文件（默认 `~/.gotty/forwards.json`，空 = 仅内存） |
 | `--width, --height` | 固定终端尺寸（0 = 跟随浏览器窗口） |
+| `--ws-compress` | WebSocket permessage-deflate 压缩终端流量（默认 true；Safari 不支持时自动不压缩；可用 `--ws-compress=false` 关闭以省服务端 CPU） |
 | `--ws-origin` | WebSocket 来源校验正则 |
 | `--title-format` | 页面标题格式，支持模板变量（见下） |
 | `--term` | 会话 PTY 的 TERM 值（默认 `xterm-256color`） |

@@ -85,7 +85,13 @@ type Options struct {
 	Width    int    `json:"width" flagName:"width" flagDescribe:"Static width of the screen, 0(default) means dynamically resize" default:"0"`
 	Height   int    `json:"height" flagName:"height" flagDescribe:"Static height of the screen, 0(default) means dynamically resize" default:"0"`
 	WSOrigin string `json:"ws_origin" flagName:"ws-origin" flagDescribe:"A regular expression that matches origin URLs to be accepted by WebSocket" default:""`
-	Term     string `json:"term" flagName:"term" flagDescribe:"Terminal name to use on the browser (xterm)" default:"xterm-256color"`
+	// WSCompress enables RFC 7692 permessage-deflate on browser WebSockets
+	// (multiplexer + viewer + monitor). Terminal output is ANSI text and
+	// compresses well on slow links; context takeover fits repeated TUI
+	// redraws. Browsers that do not offer the extension (Safari) simply stay
+	// uncompressed; disable with --ws-compress=false to save server CPU.
+	WSCompress bool   `json:"ws_compress" flagName:"ws-compress" flagDescribe:"Enable WebSocket permessage-deflate compression for terminal traffic" default:"true"`
+	Term       string `json:"term" flagName:"term" flagDescribe:"Terminal name to use on the browser (xterm)" default:"xterm-256color"`
 
 	EnableTLS  bool   `json:"enable_tls" flagName:"tls" flagSName:"t" flagDescribe:"Enable TLS/SSL" default:"false"`
 	TLSCrtFile string `json:"tls_crt_file" flagName:"tls-crt" flagDescribe:"TLS/SSL certificate file path" default:"~/.gotty.crt"`

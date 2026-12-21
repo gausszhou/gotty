@@ -199,6 +199,7 @@ gotty skill --install ~/.agents/skills/gotty-tui-test   # æˆ– ~/.claude/skills/â
     --forwards-file string  File path to persist port forwards (default: "~/.gotty/forwards.json", empty = memory only) [$GOTTY_FORWARDS_FILE]
     --width int             Static width of the screen, 0(default) means dynamically resize [$GOTTY_WIDTH]
     --height int            Static height of the screen, 0(default) means dynamically resize [$GOTTY_HEIGHT]
+    --ws-compress           Enable WebSocket permessage-deflate compression for terminal traffic (default: true) [$GOTTY_WS_COMPRESS]
     --ws-origin string      A regular expression that matches origin URLs to be accepted by WebSocket [$GOTTY_WS_ORIGIN]
     --term string           TERM value used inside session PTYs (default: "xterm-256color") [$GOTTY_TERM]
 -t, --tls                   Enable TLS/SSL [$GOTTY_TLS]
