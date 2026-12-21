@@ -420,6 +420,7 @@ GET    /api/sessions               this device's sessions (requires X-Gotty-Clie
 POST   /api/sessions/status        query liveness of client manifest ids {"ids": [...]}
 GET    /api/sessions/:id           session detail
 PUT    /api/sessions/:id/title     rename a session (persisted in the record)
+PUT    /api/sessions/:id/lock      pin a session against idle eviction {"locked": true|false} (persisted)
 DELETE /api/sessions/:id           destroy a session
 POST   /api/sessions/:id/resize    resize the terminal {width, height}
 POST   /api/sessions/:id/signal    send a signal {signal: "SIGINT" | "SIGHUP" | "SIGTERM" | "SIGKILL" | "SIGQUIT"}
@@ -436,8 +437,12 @@ PUT    /api/forwards               replace the mapping list {"forwards": [{"list
 `POST /api/sessions` accepts an optional client-chosen `id` (16 base36):
 an alive id returns the existing session (`200`), a recorded id
 **resurrects** it (recorded command/args, `run_count+1`), an unknown/new id
-(or none) creates a fresh session. There is no all-sessions list — the list
-lives client-side; `GET /api/sessions` is device-scoped: it requires
+(or none) creates a fresh session. It also accepts `inherit_cwd_from`
+(another alive session id) to start the new session in that session's live
+working directory; an explicit `cwd` wins and an unresolvable source falls
+back to the default directory (see `docs/feat/0017-session-cwd-inherit.md`).
+There is no all-sessions list — the list lives client-side;
+`GET /api/sessions` is device-scoped: it requires
 `X-Gotty-Client: <16 base36>` and returns only the alive sessions created
 with that device id (`gotty list` sends the CLI's id).
 

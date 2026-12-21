@@ -15,7 +15,8 @@ type Metadata struct {
 	ID        string   `json:"id"`
 	Command   string   `json:"command"`
 	Args      []string `json:"args"`
-	Title     string   `json:"title,omitempty"` // 显示名(可空,前端回退到自动编号)
+	Title     string   `json:"title,omitempty"`  // 显示名(可空,前端回退到自动编号)
+	Locked    bool     `json:"locked,omitempty"` // 已锁定:豁免空闲淘汰(随记录持久化)
 	State     string   `json:"state"`
 	CreatedAt int64    `json:"created_at"` // unix seconds
 	RunCount  int      `json:"run_count"`  // resurrect 次数(首次创建为 0)
@@ -145,20 +146,38 @@ func NewFileStore(path string) (*FileStore, error) {
 	return store, nil
 }
 
-// Record implements Store.
+// Record implements Store. On a persistence failure the in-memory map is
+// rolled back so it never disagrees with what is on disk.
 func (s *FileStore) Record(meta Metadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev, existed := s.items[meta.ID]
 	s.items[meta.ID] = meta
-	return s.persist()
+	if err := s.persist(); err != nil {
+		if existed {
+			s.items[meta.ID] = prev
+		} else {
+			delete(s.items, meta.ID)
+		}
+		return err
+	}
+	return nil
 }
 
-// Forget implements Store.
+// Forget implements Store. On a persistence failure the removed entry is
+// restored so the in-memory map stays consistent with the file.
 func (s *FileStore) Forget(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev, existed := s.items[id]
 	delete(s.items, id)
-	return s.persist()
+	if err := s.persist(); err != nil {
+		if existed {
+			s.items[id] = prev
+		}
+		return err
+	}
+	return nil
 }
 
 // Get implements Store.

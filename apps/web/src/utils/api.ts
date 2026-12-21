@@ -11,6 +11,7 @@ export interface SessionInfo {
     pid: number;
     exited: boolean;
     title?: string; // 显示名(可空;页签标题由程序 OSC 0/2 自动命名)
+    locked?: boolean; // 已锁定:豁免服务端空闲淘汰(docs/feat/0016)
     created_at: string;
 }
 
@@ -131,16 +132,23 @@ export async function fetchJSON<T>(
     }
 }
 
+export interface CreateSessionOptions {
+    // id 为客户端生成的会话 id(16 位 base36):已存活 → 幂等返回现有会话;
+    // 服务端有记录 → 复活(记录命令重建,run_count+1);无 id → 服务端生成。
+    id?: string;
+    // inheritCwdFrom 指定源会话 id 时,新会话启动在其当前工作目录。
+    inheritCwdFrom?: string;
+}
+
 // createSession 新建会话;command 为空时服务端回退到默认命令($SHELL)。
-// id 为客户端生成的会话 id(16 位 base36):已存活 → 幂等返回现有会话;
-// 服务端有记录 → 复活(记录命令重建,run_count+1);无 id → 服务端生成。
 export async function createSession(
     command = '',
     args: string[] = [],
-    id?: string,
+    options: CreateSessionOptions = {},
 ): Promise<SessionInfo> {
     const body: Record<string, unknown> = { command, args };
-    if (id) body.id = id;
+    if (options.id) body.id = options.id;
+    if (options.inheritCwdFrom) body.inherit_cwd_from = options.inheritCwdFrom;
     return fetchJSON<SessionInfo>('/api/sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -204,6 +212,16 @@ export async function probeSession(id: string): Promise<SessionProbe> {
         if (err instanceof APIError && err.status === 404) return { kind: 'gone', reason: 'not-found' };
         return { kind: 'unreachable', error: err };
     }
+}
+
+// setSessionLocked 锁定/解锁会话:锁定后服务端空闲淘汰跳过该会话。
+export async function setSessionLocked(id: string, locked: boolean): Promise<boolean> {
+    const res = await fetchJSON<{ locked: boolean }>(`/api/sessions/${id}/lock`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locked }),
+    });
+    return res.locked;
 }
 
 export async function destroySession(id: string): Promise<void> {

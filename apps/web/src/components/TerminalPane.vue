@@ -387,7 +387,9 @@ async function rebuildSession(): Promise<SessionResolution> {
     const entry = findManifestEntry(props.sessionId)
     logger.info('attach', 'session %s gone, rebuilding (command=%s)', props.sessionId, entry?.command ?? '(default)')
     try {
-        const s = await createSession(entry?.command ?? '', entry?.args ?? [], props.sessionId)
+        const s = await createSession(entry?.command ?? '', entry?.args ?? [], {
+            id: props.sessionId,
+        })
         upsertManifest({
             id: s.id,
             command: s.command,

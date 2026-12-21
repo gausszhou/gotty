@@ -62,7 +62,8 @@ class SessionChannel {
     // 显示成乱码。
     private inputEnabled = false
     private closed = false
-    // 是否已经完成过一次 AttachOK(决定整条 WS 重开时是否值得自动重连)。
+    // 是否已经发出过 Attach 帧(决定整条 WS 重开时是否值得自动重连;首次
+    // 建连失败、尚未发出 Attach 时保持 false)。
     private everAttachSent = false
     private attached = false
     // 被抢占 / close 1013 后置位:自动重连与 WS 重开时的 reattach 都必须跳过,
@@ -434,10 +435,12 @@ class SessionChannel {
     }
 
     // wakeReconnect:online / 页面回到可见时立即补一次重试并复位退避。
-    // 只在确实处于"曾经附着过、当前断开且不在重连中"的通道上触发。
+    // 只在已有退避重试待执行的通道上触发:既覆盖曾经附着过的通道,也覆盖
+    // 首次建连失败(尚未发出 Attach)却已排定重试的通道;正在首次握手/附着
+    // (没有重试定时器)时不插队,避免重复 Attach。
     private wakeReconnect(): void {
-        if (this.closed || this.suppressAuto) return
-        if (!this.everAttachSent || this.attached || this.reconnecting) return
+        if (this.closed || this.suppressAuto || this.attached || this.reconnecting) return
+        if (!this.reconnectTimer) return
         this.reconnectAttempt = 0
         this.clearReconnectTimer()
         void this.reconnect()

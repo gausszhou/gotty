@@ -353,6 +353,7 @@ GET    /api/sessions               本设备的会话列表(需 X-Gotty-Client: 
 POST   /api/sessions/status        query liveness of client manifest ids {"ids": [...]}
 GET    /api/sessions/:id           session detail
 PUT    /api/sessions/:id/title     rename a session (persisted in the record)
+PUT    /api/sessions/:id/lock      锁定会话豁免空闲淘汰 {"locked": true|false}(持久化)
 DELETE /api/sessions/:id           destroy a session
 POST   /api/sessions/:id/resize    resize the terminal {width, height}
 POST   /api/sessions/:id/signal    send a signal {signal: "SIGINT" | "SIGHUP" | "SIGTERM" | "SIGKILL" | "SIGQUIT"}
@@ -368,7 +369,10 @@ PUT    /api/forwards               replace the mapping list {"forwards": [{"list
 
 `POST /api/sessions` 接受可选的客户端 id(16 位 base36):存活的 id 返回
 现有会话(`200` 幂等),有记录的 id **复活**(记录的 command/args,
-`run_count+1`),未知/新 id(或不带)则新建会话。没有「全部会话」列表——
+`run_count+1`),未知/新 id(或不带)则新建会话。它还接受
+`inherit_cwd_from`(另一个存活会话 id),让新会话从该会话的实时工作目录
+启动;显式 `cwd` 优先,源会话不可解析时回退默认目录
+(见 `docs/feat/0017-session-cwd-inherit.md`)。没有「全部会话」列表——
 清单在客户端;`GET /api/sessions` 是按设备作用域的列表:必须带
 `X-Gotty-Client: <16 位 base36>`,只返回该设备创建且存活的会话
 (`gotty list` 会带上 CLI 的设备 id)。

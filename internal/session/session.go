@@ -52,6 +52,10 @@ var (
 	// the screen mirror is off (--mirror=false): there is no grid to
 	// read, so the agent-driving API has no data source.
 	ErrMirrorDisabled = errors.New("screen mirror disabled")
+	// ErrWorkDirUnavailable is returned when the terminal implementation
+	// cannot report its live working directory (unsupported platform or
+	// terminal stub without the capability).
+	ErrWorkDirUnavailable = errors.New("working directory unavailable")
 )
 
 // AttachOptions parameterizes a single attach operation.
@@ -126,6 +130,10 @@ type Session struct {
 	state       State
 	conn        io.ReadWriter
 	lastTouched time.Time // last attach or detach; idle-timeout reference
+	// locked exempts the session from idle eviction (docs/feat/0016).
+	// Manual destroy and process exit still apply. Persisted in the Store
+	// so a resurrected session keeps its lock.
+	locked bool
 	// attachEpoch 是所有权令牌:每次 Attach 递增;被抢占的旧 attach
 	// 只有在自己的 epoch 仍是当前值时才能把状态退回 Idle。
 	attachEpoch uint64
@@ -294,6 +302,20 @@ func (s *Session) SetTitle(title string) {
 	s.title = title
 }
 
+// Locked reports whether the session is exempt from idle eviction.
+func (s *Session) Locked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locked
+}
+
+// SetLocked pins/unpins the session against idle eviction.
+func (s *Session) SetLocked(locked bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.locked = locked
+}
+
 // Command returns the command running in the session.
 func (s *Session) Command() string { return s.term.Command() }
 
@@ -302,6 +324,17 @@ func (s *Session) Args() []string { return s.term.Args() }
 
 // PID returns the process id of the session.
 func (s *Session) PID() int { return s.term.PID() }
+
+// CurrentWorkDir returns the live working directory of the session process.
+// The capability is discovered through an optional interface so test terminal
+// stubs need not implement it; the API uses it to let a new tab inherit the
+// active tab's directory (docs/feat/0017-session-cwd-inherit.md).
+func (s *Session) CurrentWorkDir() (string, error) {
+	if wd, ok := s.term.(interface{ CurrentWorkDir() (string, error) }); ok {
+		return wd.CurrentWorkDir()
+	}
+	return "", ErrWorkDirUnavailable
+}
 
 // State returns the current lifecycle state.
 func (s *Session) State() State {
@@ -467,6 +500,7 @@ func (s *Session) StateDescription() StateDescription {
 		PID:       s.PID(),
 		Exited:    s.Exited(),
 		Title:     s.Title(),
+		Locked:    s.Locked(),
 		CreatedAt: s.createdAt.Format(time.RFC3339),
 	}
 	// exit code / size are discovered through optional interfaces so test
@@ -503,6 +537,7 @@ type StateDescription struct {
 	PID       int      `json:"pid"`
 	Exited    bool     `json:"exited"`
 	Title     string   `json:"title,omitempty"` // 显示名(空 = 自动编号)
+	Locked    bool     `json:"locked"`          // 已锁定:豁免空闲淘汰(docs/feat/0016)
 	CreatedAt string   `json:"created_at"`
 	// ExitCode is the process exit status once it has exited (nil while
 	// running, or when the status is unavailable — 0004 §2.8).

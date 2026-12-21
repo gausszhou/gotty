@@ -280,6 +280,7 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.HandleFunc("POST /api/sessions/status", server.handleSessionStatus)
 	apiMux.HandleFunc("GET /api/sessions/{id}", server.handleGetSession)
 	apiMux.HandleFunc("PUT /api/sessions/{id}/title", server.handleUpdateTitle)
+	apiMux.HandleFunc("PUT /api/sessions/{id}/lock", server.handleUpdateLocked)
 	apiMux.HandleFunc("DELETE /api/sessions/{id}", server.handleDeleteSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/resize", server.handleResizeSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/signal", server.handleSignalSession)

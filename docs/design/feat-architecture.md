@@ -489,7 +489,8 @@ make
 
 - **`timeout`**：由"服务器空闲 N 秒后整体关停"改为"空闲会话（无客户端
   附着）超过 N 秒被销毁"，0 表示禁用。由 `session.Manager` 的清扫循环
-  实现（`DestroyExpired`，每秒一轮）。
+  实现（`DestroyExpired`，每秒一轮）。会话可经 UI/API 锁定（`locked`，
+  docs/feat/0016）豁免空闲销毁；手动销毁与进程退出仍生效。
 - **`max_connection` → `max-session`**：限制并发存活会话数，0 表示不限。
 - **WS 无认证握手**：连接建立后直接附着，不再有 init 帧与 token
   校验；访问控制交由部署层（反向代理、TLS）决定。

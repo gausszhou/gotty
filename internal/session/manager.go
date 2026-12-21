@@ -225,6 +225,9 @@ func (m *Manager) CreateWithID(id, clientID, command string, args []string, term
 	}
 	s := New(id, term, WithScreenMirror(mirror), withAnswerQueries(m.answerQueries))
 	s.clientID = clientID
+	if recorded {
+		s.SetLocked(record.Locked)
+	}
 	m.sessions[s.ID()] = s
 
 	meta := Metadata{
@@ -235,9 +238,10 @@ func (m *Manager) CreateWithID(id, clientID, command string, args []string, term
 		ClientID: clientID,
 	}
 	if recorded {
-		// 复活:保留原记录的创建时间与标题,运行次数 +1
+		// 复活:保留原记录的创建时间、标题与锁定状态,运行次数 +1
 		meta.CreatedAt = record.CreatedAt
 		meta.Title = record.Title
+		meta.Locked = record.Locked
 		meta.RunCount = record.RunCount + 1
 	} else {
 		meta.CreatedAt = s.CreatedAt().Unix()
@@ -361,24 +365,65 @@ func (m *Manager) History() []Metadata {
 	return history
 }
 
-// UpdateTitle renames a session (alive or historical) in the store.
-func (m *Manager) UpdateTitle(id, title string) error {
+// updateSessionRecord updates a session's in-memory metadata (when alive) and
+// its durable record. The store write happens before the in-memory mutation so
+// a persistence failure leaves both sides unchanged; if an alive session is
+// missing its record, one is synthesized from the session so the change is
+// still persisted instead of silently becoming a no-op.
+func (m *Manager) updateSessionRecord(
+	id string,
+	updateSession func(*Session),
+	updateMeta func(*Metadata),
+) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 活会话同步显示名
-	if s, ok := m.sessions[id]; ok {
-		s.SetTitle(title)
+	s, alive := m.sessions[id]
+	meta, recorded := m.store.Get(id)
+	if !alive && !recorded {
+		return ErrNotFound
 	}
-
-	for _, meta := range m.store.All() {
-		if meta.ID != id {
-			continue
+	if !recorded {
+		meta = Metadata{
+			ID:        id,
+			Command:   s.Command(),
+			Args:      s.Args(),
+			Title:     s.Title(),
+			Locked:    s.Locked(),
+			State:     s.State().String(),
+			CreatedAt: s.CreatedAt().Unix(),
+			ClientID:  s.ClientID(),
 		}
-		meta.Title = title
-		return m.store.Record(meta)
 	}
-	return ErrNotFound
+	if updateMeta != nil {
+		updateMeta(&meta)
+	}
+	if err := m.store.Record(meta); err != nil {
+		return err
+	}
+	if alive && updateSession != nil {
+		updateSession(s)
+	}
+	return nil
+}
+
+// UpdateTitle renames a session (alive or historical) in the store.
+func (m *Manager) UpdateTitle(id, title string) error {
+	return m.updateSessionRecord(
+		id,
+		func(s *Session) { s.SetTitle(title) },
+		func(meta *Metadata) { meta.Title = title },
+	)
+}
+
+// UpdateLocked pins/unpins a session (alive or historical) against idle
+// eviction. The flag is persisted in the store so resurrection keeps it.
+func (m *Manager) UpdateLocked(id string, locked bool) error {
+	return m.updateSessionRecord(
+		id,
+		func(s *Session) { s.SetLocked(locked) },
+		func(meta *Metadata) { meta.Locked = locked },
+	)
 }
 
 // Start runs the maintenance loop (expiry sweep) until ctx is canceled.
@@ -409,7 +454,7 @@ func (m *Manager) DestroyExpired() {
 		case s.State() == StateDestroyed, s.Exited():
 			delete(m.sessions, id)
 
-		case m.idleTimeout > 0 && s.State() == StateIdle &&
+		case m.idleTimeout > 0 && s.State() == StateIdle && !s.Locked() &&
 			time.Since(s.LastTouched()) >= m.idleTimeout:
 			s.Destroy()
 			delete(m.sessions, id)

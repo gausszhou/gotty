@@ -224,6 +224,42 @@ func TestManagerIdleTimeout(t *testing.T) {
 	}
 }
 
+func TestManagerIdleTimeoutSkipsLocked(t *testing.T) {
+	factory, _ := stubFactory()
+	m := NewManager(WithTerminalFactory(factory), WithIdleTimeout(10*time.Second))
+	sess, _ := m.Create("mock", nil)
+
+	if err := m.UpdateLocked(sess.ID(), true); err != nil {
+		t.Fatalf("failed to lock session: %s", err)
+	}
+	if !sess.Locked() {
+		t.Fatal("session should report locked")
+	}
+
+	sess.mu.Lock()
+	sess.lastTouched = time.Now().Add(-time.Minute)
+	sess.mu.Unlock()
+
+	m.DestroyExpired()
+	if m.Count() != 1 {
+		t.Fatal("locked idle session must not be expired")
+	}
+	if sess.State() == StateDestroyed {
+		t.Fatal("locked session was destroyed")
+	}
+
+	if err := m.UpdateLocked(sess.ID(), false); err != nil {
+		t.Fatalf("failed to unlock session: %s", err)
+	}
+	m.DestroyExpired()
+	if m.Count() != 0 {
+		t.Fatal("unlocked idle session must be expired")
+	}
+	if sess.State() != StateDestroyed {
+		t.Fatalf("unexpected state after unlock expiry: %s", sess.State())
+	}
+}
+
 func TestManagerRemovesExitedSessions(t *testing.T) {
 	factory, stub := stubFactory()
 	m := NewManager(WithTerminalFactory(factory))
@@ -769,5 +805,114 @@ func TestUpdateTitleAliveAndHistory(t *testing.T) {
 
 	if err := m2.UpdateTitle("no-such", "x"); err != ErrNotFound {
 		t.Fatalf("expected ErrNotFound, got: %v", err)
+	}
+}
+
+func TestUpdateLockedPersistsAndSurvivesResurrection(t *testing.T) {
+	factory, _ := stubFactory()
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	store, _ := NewFileStore(path)
+
+	m := NewManager(WithTerminalFactory(factory), WithStore(store))
+	s, _ := m.Create("mock", nil)
+	id := s.ID()
+	if err := m.UpdateLocked(id, true); err != nil {
+		t.Fatalf("failed to lock alive session: %s", err)
+	}
+	if desc := s.StateDescription(); !desc.Locked {
+		t.Fatal("StateDescription should expose locked=true")
+	}
+	if err := m.Destroy(id); err != nil {
+		t.Fatalf("failed to destroy session: %s", err)
+	}
+	if meta, ok := store.Get(id); !ok || !meta.Locked {
+		t.Fatalf("locked flag lost from store after destroy: %+v (ok=%v)", meta, ok)
+	}
+
+	// 重启后记录仍带锁定标记,同 id 复活的新会话继承锁定。
+	store2, _ := NewFileStore(path)
+	m2 := NewManager(WithTerminalFactory(factory), WithStore(store2))
+	resurrected, created, err := m2.CreateWithID(id, "", "ignored", nil)
+	if err != nil || !created {
+		t.Fatalf("create with id: created=%v err=%v", created, err)
+	}
+	if !resurrected.Locked() {
+		t.Fatal("resurrected session should keep its locked flag")
+	}
+	if !resurrected.StateDescription().Locked {
+		t.Fatal("resurrected StateDescription should report locked")
+	}
+	if meta, ok := store2.Get(id); !ok || !meta.Locked {
+		t.Fatalf("resurrected record lost locked flag: %+v (ok=%v)", meta, ok)
+	}
+
+	if err := m2.UpdateLocked("no-such", true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got: %v", err)
+	}
+}
+
+type failingRecordStore struct {
+	*MemoryStore
+	fail bool
+}
+
+func (s *failingRecordStore) Record(meta Metadata) error {
+	if s.fail {
+		return errors.New("persist failed")
+	}
+	return s.MemoryStore.Record(meta)
+}
+
+func TestUpdateLockedPersistenceFailureLeavesSessionUnchanged(t *testing.T) {
+	store := &failingRecordStore{MemoryStore: NewMemoryStore()}
+	m := NewManager(WithTerminalFactory(perCallFactory()), WithStore(store))
+	s, err := m.Create("mock", nil)
+	if err != nil {
+		t.Fatalf("failed to create session: %s", err)
+	}
+
+	store.fail = true
+	if err := m.UpdateLocked(s.ID(), true); err == nil {
+		t.Fatal("UpdateLocked must return the store error")
+	}
+	if s.Locked() {
+		t.Fatal("failed persistence must not mutate the live session")
+	}
+	if meta, ok := store.Get(s.ID()); !ok || meta.Locked {
+		t.Fatalf("failed persistence must leave the record unchanged: %+v (ok=%v)", meta, ok)
+	}
+
+	store.fail = false
+	if err := m.UpdateLocked(s.ID(), true); err != nil {
+		t.Fatalf("retry UpdateLocked: %s", err)
+	}
+	if !s.Locked() {
+		t.Fatal("live session should be locked after successful persistence")
+	}
+	if meta, ok := store.Get(s.ID()); !ok || !meta.Locked {
+		t.Fatalf("record should persist locked after retry: %+v (ok=%v)", meta, ok)
+	}
+}
+
+func TestUpdateLockedCreatesMissingRecordForLiveSession(t *testing.T) {
+	store := NewMemoryStore()
+	m := NewManager(WithTerminalFactory(perCallFactory()), WithStore(store))
+	s, err := m.Create("mock", nil)
+	if err != nil {
+		t.Fatalf("failed to create session: %s", err)
+	}
+	if err := store.Forget(s.ID()); err != nil {
+		t.Fatalf("failed to forget record: %s", err)
+	}
+
+	if err := m.UpdateLocked(s.ID(), true); err != nil {
+		t.Fatalf("UpdateLocked with missing record: %s", err)
+	}
+	meta, ok := store.Get(s.ID())
+	if !ok || !meta.Locked {
+		t.Fatalf("missing record should be synthesized and persisted: %+v (ok=%v)", meta, ok)
+	}
+	if meta.Command != "mock" || meta.ID != s.ID() {
+		t.Fatalf("synthesized record lost session fields: %+v", meta)
 	}
 }

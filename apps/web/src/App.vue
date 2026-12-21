@@ -9,6 +9,7 @@
       :latency="activeSession ? latency : null"
       @open="openSession"
       @destroy="destroyFromTab"
+      @toggle-lock="toggleSessionLock"
       @create="createNewSession"
       @changed="refreshStatus"
       @settings="settingsOpen = true"
@@ -89,7 +90,7 @@ import SettingsDrawer from './components/SettingsDrawer.vue'
 import PortForwardingDrawer from './components/PortForwardingDrawer.vue'
 import ShareModal from './components/ShareModal.vue'
 import NetworkInfoModal from './components/NetworkInfoModal.vue'
-import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
+import { createSession, checkSessions, getPageTitle, setSessionLocked, type SessionInfo } from './utils/api'
 import { jitterDelay } from './utils/backoff'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
 import { applyLang, currentLangPref, notifyLangChange, t, type LangPref } from './utils/i18n'
@@ -162,9 +163,12 @@ const aliveSessions = ref<SessionInfo[]>([])
 // 页签圆点据此即时变绿,不等 status 轮询。
 const connected = ref<Record<string, boolean>>({})
 
-// onConn 记录/清除某视图的连接状态。
+// onConn 记录/清除某视图的连接状态,并按最新连接情况重排轮询节奏
+// (全部视图已连接时 15s,任一断开立即回到 2s 档)。
 function onConn(viewId: string, isConnected: boolean) {
+    if (connected.value[viewId] === isConnected) return
     connected.value = { ...connected.value, [viewId]: isConnected }
+    reschedulePoll()
 }
 
 // onTabTitle:程序设置的标题(OSC 0/2)写入清单,页签随 entries 响应式更新;
@@ -179,11 +183,15 @@ function onTabTitle(sessionId: string, title: string) {
 }
 
 // createNewSession:生成客户端 id → 创建(幂等/复活语义)→ 写清单 → 打开。
-// 顶部 ＋ 按钮与空态卡片共用此入口(统一创建逻辑)。
+// 顶部 ＋ 按钮与空态卡片共用此入口(统一创建逻辑);有活动页签时让服务端
+// 继承其当前工作目录(与终端"新建标签页"的交互一致)。
 async function createNewSession() {
     logger.info('app', 'create new session (default command)')
     const id = generateSessionID()
-    const s = await createSession('', [], id)
+    const s = await createSession('', [], {
+        id,
+        inheritCwdFrom: activeSession.value?.id,
+    })
     upsertManifest({
         id: s.id,
         command: s.command,
@@ -280,6 +288,12 @@ async function fetchStatusOnce(): Promise<boolean> {
         const alive = await checkSessions(ids, controller.signal)
         if (pollDisposed) return false
         aliveSessions.value = alive
+        // 同步活动会话对象(status 可能带回 locked 等最新字段)。
+        if (activeSession.value) {
+            const activeId = activeSession.value.id
+            const fresh = alive.find((s) => s.id === activeId)
+            if (fresh) activeSession.value = fresh
+        }
         const aliveIds = new Set(alive.map((s) => s.id))
         const stale = entries.value.filter((e) => !aliveIds.has(e.id))
         if (stale.length > 0) {
@@ -461,6 +475,26 @@ function onSessionGone(id: string) {
 // 页签销毁(服务端已删,记录保留,清单保留 → 落入历史可重跑)
 function destroyFromTab(s: SessionInfo) {
     closeView(s.id)
+}
+
+// toggleSessionLock 乐观更新本地状态并写服务端;失败回滚。
+// 锁定只豁免空闲淘汰,不影响手动销毁与进程自然退出。
+async function toggleSessionLock(s: SessionInfo) {
+    const next = !s.locked
+    const apply = (locked: boolean) => {
+        aliveSessions.value = aliveSessions.value.map((x) => (x.id === s.id ? { ...x, locked } : x))
+        if (activeSession.value?.id === s.id) {
+            activeSession.value = { ...activeSession.value, locked }
+        }
+    }
+    apply(next)
+    logger.info('app', 'toggle session lock session=%s locked=%s', s.id, next)
+    try {
+        apply(await setSessionLocked(s.id, next))
+    } catch (err) {
+        apply(!next)
+        logger.warn('app', 'toggle session lock failed session=%s: %s', s.id, err)
+    }
 }
 
 // 页面隐藏暂停轮询;回到前台/网络恢复立即刷新并复位退避。

@@ -284,6 +284,13 @@ func (t *Terminal) PID() int {
 	return t.proc.PID()
 }
 
+// CurrentWorkDir returns the live working directory of the session process.
+// It is best-effort and platform-dependent: an error means the directory
+// cannot be read (unsupported platform, exited process, permission denied).
+func (t *Terminal) CurrentWorkDir() (string, error) {
+	return currentWorkDir(t.PID())
+}
+
 // Read reads raw output from the PTY.
 func (t *Terminal) Read(p []byte) (int, error) {
 	return t.proc.Read(p)

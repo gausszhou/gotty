@@ -49,6 +49,11 @@
 | [`0010-serve-background.md`](feat/0010-serve-background.md) | 后台运行:`gotty serve --background` 重新 exec 自身并脱离终端 | 已实施(2026-12-09) |
 | [`0011-session-list.md`](feat/0011-session-list.md) | 按设备的会话列表:`GET /api/sessions` + `gotty list`,只列本设备经 CLI 创建的存活会话 | 已实施(2026-12-11) |
 | [`0012-network-info.md`](feat/0012-network-info.md) | 网络信息:延迟徽标可点击,弹窗展示延迟 / 抖动 / 上下行速度与流量 | 已实施(2026-12-14) |
+| [`0013-image-paste.md`](feat/0013-image-paste.md) | 粘贴图片:上传到服务端后以绝对路径注入 PTY | 已实施(2026-12-15) |
+| [`0014-mobile-ui.md`](feat/0014-mobile-ui.md) | 移动端展示与交互:软键盘避让、触控按键栏、字号偏好 | 已实施(2026-12-19);真机手工清单未验证 |
+| [`0015-weak-network-resilience.md`](feat/0015-weak-network-resilience.md) | 弱网韧性与 WebSocket 压缩:轮询退避、断线自愈、退出即时清理、permessage-deflate | 已实施(2026-12-21);§6 偏差已修复 |
+| [`0016-session-lock.md`](feat/0016-session-lock.md) | 会话锁定:锁定页签豁免 `--timeout` 空闲淘汰 | 已实施(2026-12-21) |
+| [`0017-session-cwd-inherit.md`](feat/0017-session-cwd-inherit.md) | 新建会话继承当前页签工作目录:`inherit_cwd_from` + 服务端实时 cwd | 已实施(2026-12-21) |
 
 ### 修复记录 — `docs/fix/`
 

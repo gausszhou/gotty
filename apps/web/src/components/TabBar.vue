@@ -28,6 +28,9 @@
     >
       <span class="state-dot" :class="stateClass(item.session)"></span>
       <span class="tab-title">{{ item.title }}</span>
+      <span v-if="item.session.locked" class="tab-lock" :title="t('tab.locked')">
+        <Lock :size="11" aria-hidden="true" />
+      </span>
       <button class="tab-close" :title="t('tab.destroy')" @click.stop="destroy(item.session)">✕</button>
     </div>
 
@@ -43,6 +46,17 @@
       >
         <span class="net-text">{{ latency }}ms</span>
         <span class="net-dot" aria-hidden="true"></span>
+      </button>
+      <button
+        v-if="activeSessionId"
+        class="icon-btn"
+        :class="{ 'icon-btn-active': activeLocked }"
+        :title="activeLocked ? t('tab.unlock') : t('tab.lock')"
+        :aria-pressed="activeLocked"
+        @click="toggleActiveLock"
+      >
+        <Lock v-if="activeLocked" :size="15" />
+        <LockOpen v-else :size="15" />
       </button>
       <button
         v-if="activeSessionId"
@@ -109,7 +123,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import { Network, Settings, Share2 } from 'lucide-vue-next'
+import { Lock, LockOpen, Network, Settings, Share2 } from 'lucide-vue-next'
 import { destroySession, type SessionInfo } from '../utils/api'
 import { removeFromManifest, type ManifestEntry } from '../utils/manifest'
 import { loadTabOrder, saveTabOrder } from '../utils/tabOrder'
@@ -148,6 +162,8 @@ const emit = defineEmits<{
     (e: 'forwards'): void
     // 请求打开分享弹窗(只读观看链接,由 App 统一管理)
     (e: 'share'): void
+    // 锁定/解锁当前活动会话(豁免空闲淘汰)
+    (e: 'toggle-lock', session: SessionInfo): void
     // 点击延迟徽标:打开网络信息弹窗(由 App 统一管理)
     (e: 'network'): void
     // 清单/存活状态已改变,请求上层重新拉取
@@ -155,6 +171,15 @@ const emit = defineEmits<{
 }>()
 
 const entryById = computed(() => new Map(props.entries.map((e) => [e.id, e])))
+
+// 当前活动会话及其锁定状态(服务端 status 返回的 locked)。
+const activeSession = computed(() => props.alive.find((s) => s.id === props.activeSessionId))
+const activeLocked = computed(() => activeSession.value?.locked === true)
+
+function toggleActiveLock() {
+    const s = activeSession.value
+    if (s) emit('toggle-lock', s)
+}
 
 // commandBasename 取命令名作为默认标题(如 /bin/bash → "bash")。
 function commandBasename(command: string): string {
@@ -630,6 +655,17 @@ function stateClass(s: SessionInfo): string {
 .icon-btn:hover {
     background: var(--hover-toolbar);
     color: var(--fg-bright);
+}
+
+.icon-btn-active {
+    color: var(--accent);
+}
+
+.tab-lock {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent);
+    flex: 0 0 auto;
 }
 
 /* ── 移动端(窄屏或粗指针):40px 触控目标 + 紧凑页签 ── */

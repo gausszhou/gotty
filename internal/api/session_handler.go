@@ -18,7 +18,7 @@ import (
 
 // Rest API — session management.
 // 列表由客户端清单(localStorage)驱动;服务端只按 id 提供:
-// 创建(幂等/复活)、详情、状态批量查询、销毁、重命名、resize/signal。
+// 创建(幂等/复活)、详情、状态批量查询、销毁、重命名、锁定、resize/signal。
 
 // Limits on the per-session launch parameters (0005 §2.4). They are not a
 // security boundary — being able to create a session already means running a
@@ -56,6 +56,11 @@ type createSessionRequest struct {
 	Cwd        string   `json:"cwd"`
 	Term       string   `json:"term"`
 	Scrollback *int     `json:"scrollback"`
+
+	// InheritCwdFrom asks the server to start a new session in the live
+	// working directory of another session (the active tab in the web UI).
+	// Explicit Cwd wins; an unresolvable source falls back to the default.
+	InheritCwdFrom string `json:"inherit_cwd_from,omitempty"`
 }
 
 // validateSessionParams rejects malformed per-session launch parameters.
@@ -68,6 +73,9 @@ func validateSessionParams(req *createSessionRequest) error {
 		if !info.IsDir() {
 			return fmt.Errorf("cwd is not a directory: %s", req.Cwd)
 		}
+	}
+	if req.InheritCwdFrom != "" && !utils.IsValidSessionID(req.InheritCwdFrom) {
+		return fmt.Errorf("invalid inherit_cwd_from: must be 16 base36 characters")
 	}
 	if len(req.Env) > maxSessionEnvVars {
 		return fmt.Errorf("too many env entries (max %d)", maxSessionEnvVars)
@@ -196,6 +204,9 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Cwd == "" && req.InheritCwdFrom != "" {
+		req.Cwd = server.resolveInheritedCwd(req.InheritCwdFrom)
+	}
 	clientID := strings.TrimSpace(r.Header.Get(clientIDHeader))
 	if clientID != "" && !utils.IsValidSessionID(clientID) {
 		writeError(w, http.StatusBadRequest, "invalid client id: must be 16 base36 characters")
@@ -251,6 +262,26 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 	}
 	log.Printf("Session created: %s (%s %v)", sess.ID(), sess.Command(), sess.Args())
 	writeJSON(w, status, sess.StateDescription())
+}
+
+// resolveInheritedCwd returns the live working directory of the source
+// session, or "" when it cannot be resolved. Inheritance is best-effort: a
+// stale tab id, an exited shell, an unsupported platform, or a deleted
+// directory falls back to the normal default instead of failing creation.
+func (server *Server) resolveInheritedCwd(id string) string {
+	src, err := server.manager.Get(id)
+	if err != nil || src.Exited() || src.State() == session.StateDestroyed {
+		return ""
+	}
+	dir, err := src.CurrentWorkDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
 }
 
 // handleSessionStatus implements POST /api/sessions/status.
@@ -314,6 +345,35 @@ func (server *Server) handleUpdateTitle(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"title": req.Title})
+}
+
+// handleUpdateLocked implements PUT /api/sessions/{id}/lock. A locked
+// session is exempt from idle-timeout eviction until unlocked; manual
+// destroy and process exit are unaffected.
+func (server *Server) handleUpdateLocked(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Locked *bool `json:"locked"`
+	}
+	if err := decodeJSON(w, r, &req, maxSmallBodyBytes); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if req.Locked == nil {
+		writeError(w, http.StatusBadRequest, "locked is required")
+		return
+	}
+
+	id := r.PathValue("id")
+	if err := server.manager.UpdateLocked(id, *req.Locked); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		log.Printf("Failed to update session lock %s: %s", id, err)
+		writeError(w, http.StatusInternalServerError, "failed to update session lock")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"locked": *req.Locked})
 }
 
 // handleGetSession implements GET /api/sessions/{id}.

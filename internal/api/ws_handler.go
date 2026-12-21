@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -238,16 +239,40 @@ func (r *wsRouter) handleAttach(ctx context.Context, sid, remoteAddr string) {
 		}
 		r.mu.Unlock()
 		// 进程自行退出时桥接返回 ErrTerminalClosed,但 WS 本身还开着。
-		// 显式发 'E' EventExited,让页签立即摘除,不依赖下一次 status 轮询
-		// (全视图已附着时轮询会被自适应拉长)。销毁路径已经由
-		// Destroy()/CloseWithReason(EventDestroyed) 通知过,不重复发。
-		if sess.State() != session.StateDestroyed && sess.Exited() {
-			_ = vc.CloseWithReason(terminal.EventExited)
+		// 显式发 'E' 事件,让页签立即摘除,不依赖下一次 status 轮询
+		// (全视图已附着时轮询会被自适应拉长)。
+		if reason := attachEndEvent(sess, attachErr); reason != 0 {
+			_ = vc.CloseWithReason(reason)
 		}
 		// 解锁该通道上可能阻塞的读(会话已在抢占/销毁时经 CloseWithReason 通知)
 		vc.detach()
 		_ = attachErr
 	}()
+}
+
+// attachEndEvent returns the terminal 'E' event reason to offer on the
+// channel when an Attach bridge returns; 0 means no event (normal detach or
+// preemption already notified).
+//
+// A concurrent Destroy() may run after Attach has already cleared s.conn for
+// a natural exit but before this handler observes the state: Destroy then has
+// no conn to notify and skips EventDestroyed, so checking only "exited and not
+// destroyed" would drop both terminal events. Always returning EventDestroyed
+// for a destroyed session lets CloseWithReason's idempotence pick whichever
+// reason arrived first.
+//
+// The bridge can also return terminal.ErrTerminalClosed just before the
+// process wait goroutine marks Terminal.Exited() (PTY read returns EIO before
+// proc.Wait finishes), so the attach error is authoritative for a natural
+// exit; relying only on Exited() would drop the event in that window.
+func attachEndEvent(sess *session.Session, attachErr error) byte {
+	if sess.State() == session.StateDestroyed {
+		return terminal.EventDestroyed
+	}
+	if errors.Is(attachErr, terminal.ErrTerminalClosed) || sess.Exited() {
+		return terminal.EventExited
+	}
+	return 0
 }
 
 // handleDetach releases a logical channel without destroying the session.

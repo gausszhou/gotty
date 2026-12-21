@@ -270,7 +270,7 @@ components/TerminalPane.vue   改用全局 multiplexer.attach(sid) 建立通道,
 | 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗；**无论是否开 `--reconnect`** 都自动按 0.5s 起翻倍、上限 30s、带抖动退避重连；`online`/回到可见时立即补试并复位退避 |
 | 重连时服务端不可达 | 会话探测分三态（§2.5）：**确认**会话已消失才判 gone；探测失败/超时只退避重试（0.5s 起、上限 30s、带抖动），不判死 |
 | 被抢占 / close 1013 / 会话已销毁或进程退出 | 不自动重连；被抢占/已销毁/已退出通道不会在整条 WS 重开时被 reattach 复活；被抢占仍保留手动重连按钮 |
-| 会话进程自行退出（已附着） | 服务端在同一 WS 通道发 `'E' 0x03`；前端立即移除清单与视图，不等 status 轮询（全视图已附着时轮询会拉长到约 15s） |
+| 会话进程自行退出（已附着） | 服务端在同一 WS 通道发 `'E' 0x03`；前端立即移除清单与视图，不等 status 轮询（全视图已附着时轮询会拉长到约 15s）；与 `Destroy()` 并发时至少收到 `0x02`/`0x03` 之一（`CloseWithReason` 幂等，先到的原因不被覆盖） |
 | WebSocket 压缩（`--ws-compress`，默认开） | 协商 RFC 7692 `permessage-deflate`（ContextTakeover；>128B 的消息压缩）；不支持扩展的浏览器/被 `--ws-compress=false` 关闭时自动明文二进制；对多路复用与 viewer 通道同样生效 |
 | WS 握手/重连建连超时（10s） | 丢弃该 socket、清理 connectPromise、按断线处理并排退避重试 |
 | Attach 等 Ack 超时（10s） | 结清 pending Promise、回到断开态并排退避重试；晚到 ack 不会重复 resolve/泄漏 pending |

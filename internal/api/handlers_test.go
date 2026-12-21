@@ -533,6 +533,58 @@ func TestMultiplexNaturalExitSendsExitedEvent(t *testing.T) {
 	}
 }
 
+// TestAttachEndEventDestroyedAfterExit covers the natural-exit/destroy race:
+// after the process exits Attach clears s.conn, so a Destroy() that slips in
+// before the handler observes the state has no conn to notify. The handler
+// must still offer EventDestroyed (CloseWithReason is idempotent and keeps
+// whichever terminal event was sent first) instead of dropping both events.
+func TestAttachEndEventDestroyedAfterExit(t *testing.T) {
+	ts, manager := newTestServer(t, nil)
+
+	created := createSession(t, ts, `{"command":"sh","args":["-c","sleep 0.1"]}`)
+	id := created["id"].(string)
+	sess, err := manager.Get(id)
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !sess.Exited() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sess.Exited() {
+		t.Fatal("session did not exit in time")
+	}
+	if got := attachEndEvent(sess, nil); got != terminal.EventExited {
+		t.Fatalf("attachEndEvent(exited) = 0x%02x, want EventExited", got)
+	}
+
+	if err := sess.Destroy(); err != nil {
+		t.Fatalf("destroy session: %v", err)
+	}
+	if got := attachEndEvent(sess, nil); got != terminal.EventDestroyed {
+		t.Fatalf("attachEndEvent(exited+destroyed) = 0x%02x, want EventDestroyed", got)
+	}
+}
+
+// TestAttachEndEventAlive: a normal detach/preemption must not invent an event.
+func TestAttachEndEventAlive(t *testing.T) {
+	ts, manager := newTestServer(t, nil)
+
+	created := createSession(t, ts, `{"command":"cat"}`)
+	sess, err := manager.Get(created["id"].(string))
+	if err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Destroy() })
+	if got := attachEndEvent(sess, nil); got != 0 {
+		t.Fatalf("attachEndEvent(alive) = 0x%02x, want 0", got)
+	}
+	if got := attachEndEvent(sess, terminal.ErrTerminalClosed); got != terminal.EventExited {
+		t.Fatalf("attachEndEvent(ErrTerminalClosed) = 0x%02x, want EventExited", got)
+	}
+}
+
 // TestMultiplexMissingSession: attaching an unknown session is rejected with
 // an AttachErr route frame (not a connection close).
 func TestMultiplexMissingSession(t *testing.T) {
