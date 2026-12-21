@@ -61,6 +61,7 @@
         @latency="onLatency(v.id, $event)"
         @conn="onConn(v.id, $event)"
         @tab-title="(t) => onTabTitle(v.id, t)"
+        @gone="onSessionGone(v.id)"
       />
       <div v-if="!openedViews.length" class="content-empty">
         <div v-if="bootError" class="empty-error">{{ bootError }}</div>
@@ -195,6 +196,9 @@ async function createNewSession() {
 }
 
 const POLL_PERIOD_MS = 2000
+// 所有清单会话都有已连接的常驻视图时放慢轮询:进程退出会由 WS 'E'
+// EventExited 立即通知,空闲淘汰只作用于未附着会话,不再需要 2s 兜底。
+const POLL_PERIOD_ALL_ATTACHED_MS = 15_000
 // 单次 status 请求的最长等待:弱网下不设上界会让 single-flight 永远卡在
 // in-flight,后续轮询/手动刷新全部被吞掉。
 const STATUS_TIMEOUT_MS = 8000
@@ -227,9 +231,24 @@ function resolveStatusWaiters() {
 }
 
 function nextPollDelay(): number {
-    if (statusFailures === 0) return POLL_PERIOD_MS
+    if (statusFailures === 0) {
+        return allManifestViewsAttached() ? POLL_PERIOD_ALL_ATTACHED_MS : POLL_PERIOD_MS
+    }
     const slot = STATUS_BACKOFF_MS[Math.min(statusFailures - 1, STATUS_BACKOFF_MS.length - 1)]
     return jitterDelay(slot)
+}
+
+// allManifestViewsAttached 判断是否每个清单条目都有已连接的常驻视图。
+// 满足时退出事件由 WS 即时送达,status 只需低频核验(防服务端重启等漏网)。
+function allManifestViewsAttached(): boolean {
+    if (entries.value.length === 0) return false
+    return entries.value.every((e) => openedIds.has(e.id) && connected.value[e.id] === true)
+}
+
+// reschedulePoll 在视图集合/连接状态改变后按当前节奏重排下一次轮询。
+function reschedulePoll() {
+    if (!pollStarted || pollDisposed || document.hidden || statusRunning) return
+    scheduleNextPoll(nextPollDelay())
 }
 
 // scheduleNextPoll 用自恢复的 setTimeout 代替 setInterval:失败退避时只排下一次,
@@ -420,11 +439,23 @@ function onLatency(viewId: string, ms: number | null) {
     latency.value = ms
 }
 
-// 关闭某视图(仅解除视图,会话在服务端与清单中保留)。
+// closeView 关闭某视图(仅解除视图,会话在服务端与清单中保留)。
 // 关掉的是当前页签时切到最近使用的另一个页签,而不是把内容区留空。
 function closeView(id: string) {
     logger.info('app', 'close view session=%s (session stays server-side)', id)
     if (dropView(id)) activateMostRecent()
+    reschedulePoll()
+}
+
+// onSessionGone 由常驻视图上报:WS 已确认会话结束(进程退出/被销毁/
+// AttachErr/重建失败),立即摘掉清单条目与视图,不等待 status 轮询。
+function onSessionGone(id: string) {
+    logger.info('app', 'session gone session=%s (removed from manifest/view)', id)
+    removeFromManifest(id)
+    aliveSessions.value = aliveSessions.value.filter((s) => s.id !== id)
+    entries.value = loadManifest()
+    if (dropView(id)) activateMostRecent()
+    reschedulePoll()
 }
 
 // 页签销毁(服务端已删,记录保留,清单保留 → 落入历史可重跑)
@@ -472,15 +503,15 @@ onMounted(async () => {
     window.addEventListener('online', onWindowOnline)
     window.addEventListener('focus', onWindowFocus)
 
-    // 应用服务端保存的部署级页面标题(浏览器标签页);
-    // 失败静默(旧版本服务端无此接口或暂不可用)。
-    try {
-        const title = await getPageTitle()
-        if (title && !pollDisposed) document.title = title
-    } catch {
-        // 忽略
-    }
-    if (pollDisposed) return
+    // 应用服务端保存的部署级页面标题(浏览器标签页);与首轮 status 并行,
+    // 不阻塞首屏恢复。失败静默(旧版本服务端无此接口或暂不可用)。
+    void getPageTitle()
+        .then((title) => {
+            if (title && !pollDisposed) document.title = title
+        })
+        .catch(() => {
+            // 忽略:标题不是首屏关键路径
+        })
 
     try {
         entries.value = loadManifest()

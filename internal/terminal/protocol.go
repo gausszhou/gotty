@@ -106,6 +106,11 @@ const (
 	// EventDestroyed is the Event payload when the session was destroyed
 	// (REST DELETE): the channel should show "session destroyed".
 	EventDestroyed byte = 0x02
+	// EventExited is the Event payload when the session's command exited on
+	// its own (not via REST DELETE): the channel is terminal, so the client
+	// removes the dead tab/view immediately instead of waiting for the next
+	// status poll (which may be slowed down while all views are attached).
+	EventExited byte = 0x03
 )
 
 // Routing header constants for the multiplexed WebSocket protocol.

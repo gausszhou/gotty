@@ -104,6 +104,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     (e: 'close'): void
+    // 会话已确定结束(退出/销毁/不存在):上层立即清理清单与常驻视图,
+    // 不再等下一次 status 轮询(全视图已附着时轮询会被拉长)。
+    (e: 'gone'): void
     // 实测 RTT(毫秒),由上层展示在页签标题旁
     (e: 'latency', ms: number | null): void
     // WS 连接状态(connected = 本设备已成功附着),圆点即时变绿
@@ -524,6 +527,7 @@ function attach(silent = false) {
                     connState.value = 'gone'
                     overlayMessage.value = t('dialog.goneMsg')
                     emit('latency', null)
+                    emit('gone')
                 },
                 onLatency: (ms) => {
                     if (!disposed) emit('latency', ms)

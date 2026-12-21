@@ -512,6 +512,27 @@ func TestMultiplexPreemptsSession(t *testing.T) {
 	}
 }
 
+// TestMultiplexNaturalExitSendsExitedEvent: when the session process exits on
+// its own (not via REST DELETE/抢占) the already-open WS channel gets an
+// 'E' EventExited frame, so the page can drop the tab/view immediately.
+func TestMultiplexNaturalExitSendsExitedEvent(t *testing.T) {
+	ts, _ := newTestServer(t, nil)
+	created := createSession(t, ts, `{"command":"sh","args":["-c","sleep 0.5"]}`)
+	id := created["id"].(string)
+
+	conn := dialMultiplex(t, ts)
+	defer conn.CloseNow()
+	sendRoute(t, conn, id, terminal.Attach, nil)
+
+	sid, payload := readRouteUntil(t, conn, terminal.Event)
+	if sid != id {
+		t.Fatalf("event routed to wrong sid %q, want %q", sid, id)
+	}
+	if len(payload) != 1 || payload[0] != terminal.EventExited {
+		t.Fatalf("expected exited event, got payload %v", payload)
+	}
+}
+
 // TestMultiplexMissingSession: attaching an unknown session is rejected with
 // an AttachErr route frame (not a connection close).
 func TestMultiplexMissingSession(t *testing.T) {

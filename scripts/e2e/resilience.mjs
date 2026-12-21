@@ -1,4 +1,4 @@
-// GoTTY 浏览器级 e2e —— 韧性:空态卡片创建 / 会话已销毁自动重建
+// GoTTY 浏览器级 e2e —— 韧性:空态卡片创建 / EventDestroyed 立即移除会话、不复活
 // 前置:服务 8080;headless Chrome CDP 9222。运行:node scripts/e2e/resilience.mjs
 
 const list = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
@@ -71,22 +71,14 @@ await evalJS(`document.querySelector('.empty-card').click(); true`)
 await waitFor('tab created by card', `document.querySelectorAll('.tab').length >= 1`, 15000)
 console.log('CARD CLICK: tabs =', await evalJS(`document.querySelectorAll('.tab').length`), '| entries =', await evalJS(`JSON.parse(localStorage.getItem('gotty.sessions')).length`))
 
-// ── 2. 会话已销毁 → 已打开视图重连时自动重建(服务端复活),不再报"已销毁" ──
+// ── 2. 会话销毁 → 立即摘除页签/视图(EventDestroyed 的 'E' 事件) ──
 const sid = await evalJS(`JSON.parse(localStorage.getItem('gotty.sessions'))[0].id`)
-// 服务端销毁该会话:pane 的 WS 会被关闭,显示"连接已断开"弹窗
 await evalJS(`(async () => { await fetch('/api/sessions/' + '${sid}', { method: 'DELETE' }); return true })()`)
-const goneMsg = await waitFor('disconnect overlay', `!!document.querySelector('.pane-overlay')`, 8000)
-console.log('GONE overlay shown:', goneMsg)
-// 点"重新连接":resolveSession 发现已销毁 → rebuild(服务端复活)
-// 用 .btn-primary 定位而不是匹配按钮文案:界面语言默认"跟随系统",在英文机器上
-// 文案是 Reconnect,按中文文案找会静默点空 —— 这个脚本不该依赖运行环境的语言。
-await evalJS(`document.querySelector('.pane-overlay .btn-primary')?.click(); true`)
-// 断言用页面态(重建与清单清理有竞态,清单内 status 断言不可靠):
-// overlay 消失 = 重新连接成功;pane 重建后 WS 连接,圆点即时变绿
-await waitFor('overlay gone', `!document.querySelector('.pane-overlay')`, 10000)
-console.log('REBUILD: overlay dismissed, tabs =', await evalJS(`document.querySelectorAll('.tab').length`))
-await waitFor('dot green', `document.querySelector('.tab .state-dot')?.classList.contains('dot-running')`, 8000)
-console.log('DOT green after rebuild ✓')
+// 会话已销毁/不存在是终态:客户端收到 EventDestroyed 立即移除清单与常驻视图,
+// 不自动重连、不复活(与对端抢占的乒乓防护同源);页签消失并回到空态卡片。
+await waitFor('tab removed after destroy', `document.querySelectorAll('.tab').length === 0`, 8000)
+await waitFor('empty card after destroy', `!!document.querySelector('.empty-card')`, 8000)
+console.log('DESTROY: tab/view removed on EventDestroyed, manifest empty =', await evalJS(`JSON.parse(localStorage.getItem('gotty.sessions') || '[]').length === 0`))
 
 ws.close()
 console.log('E2E DONE')

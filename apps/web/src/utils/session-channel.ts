@@ -17,6 +17,7 @@ import {
     MSG_THEME,
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
+    EVENT_EXITED,
     SERVER_UNREACHABLE,
     saneSize,
 } from './ws'
@@ -252,9 +253,9 @@ class SessionChannel {
 
     private onEvent(payload: Uint8Array): void {
         const status = payload.length > 0 ? payload[0] : 0
-        if (status === EVENT_DESTROYED) {
-            // 已销毁是终态:从通道表摘除并 unregister,未来整条 WS 重开也不会
-            // 把它 reattach 复活,也不排任何自动重试。
+        if (status === EVENT_DESTROYED || status === EVENT_EXITED) {
+            // 已销毁/进程退出是终态:从通道表摘除并 unregister,未来整条
+            // WS 重开也不会把它 reattach 复活,也不排任何自动重试。
             this.mux.releaseChannel(this)
             this.unregister()
             this.hooks.onGone?.()

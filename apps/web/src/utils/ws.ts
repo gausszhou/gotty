@@ -34,6 +34,7 @@ const MSG_CAPTURE_REQUEST = 0x43 // 'C'  —— 服务端要求浏览器合成�
 // 事件状态码('E' 帧 payload)
 const EVENT_PREEMPTED = 0x01 // 被其他客户端抢占
 const EVENT_DESTROYED = 0x02 // 会话已销毁
+const EVENT_EXITED = 0x03 // 会话进程自行退出(非 REST 销毁)
 
 const ROUTE_SESSION_ID_LEN = 16
 const ROUTE_HEADER_LEN = ROUTE_SESSION_ID_LEN + 1 + 2
@@ -188,6 +189,7 @@ export {
     MSG_THEME,
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
+    EVENT_EXITED,
     ROUTE_SESSION_ID_LEN,
     ROUTE_HEADER_LEN,
     encode,

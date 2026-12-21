@@ -229,6 +229,13 @@ func (r *wsRouter) handleAttach(ctx context.Context, sid, remoteAddr string) {
 			delete(r.chans, sid)
 		}
 		r.mu.Unlock()
+		// 进程自行退出时桥接返回 ErrTerminalClosed,但 WS 本身还开着。
+		// 显式发 'E' EventExited,让页签立即摘除,不依赖下一次 status 轮询
+		// (全视图已附着时轮询会被自适应拉长)。销毁路径已经由
+		// Destroy()/CloseWithReason(EventDestroyed) 通知过,不重复发。
+		if sess.State() != session.StateDestroyed && sess.Exited() {
+			_ = vc.CloseWithReason(terminal.EventExited)
+		}
 		// 解锁该通道上可能阻塞的读(会话已在抢占/销毁时经 CloseWithReason 通知)
 		vc.detach()
 		_ = attachErr
@@ -458,6 +465,8 @@ func (c *virtualConn) CloseWithReason(reason byte) error {
 	c.closeErr = session.ErrSessionPreempted
 	if reason == terminal.EventDestroyed {
 		c.closeErr = session.ErrSessionDestroyed
+	} else if reason == terminal.EventExited {
+		c.closeErr = terminal.ErrTerminalClosed
 	}
 	c.mu.Unlock()
 	c.cancel()

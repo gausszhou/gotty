@@ -1,6 +1,6 @@
 # WebSocket 连接复用与二进制路由协议设计
 
-> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-15 补 `'T'` Theme 帧：驱动页面主题同步到只读观看页；2026-12-21 弱网 P0：网络断线自动指数退避重连（无需 `--reconnect`）、online/可见立即恢复、抢占/销毁抑制不复活、WS 握手与 Attach 各 10s 超时；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
+> 状态：已实现（单连接多路复用已落地；前端 `utils/multiplexer.ts` + `utils/session-channel.ts`，后端 `internal/api/ws_handler.go`；2026-12-15 补 `'T'` Theme 帧：驱动页面主题同步到只读观看页；2026-12-21 弱网 P0：网络断线自动指数退避重连（无需 `--reconnect`）、online/可见立即恢复、抢占/销毁抑制不复活、WS 握手与 Attach 各 10s 超时；同日 P1：已附着进程退出发 `'E'` `0x03` 即时清理页签/视图，全视图已附着时 status 轮询自适应拉长到约 15s；2026-12-02 补 §2.5：重连前的会话探测改为三态 —— 探测失败不再判 gone，改为退避重试；同日修复连接级 `'2'` 双向同字节导致的 Pong 反射环，客户端收到 Pong 不再回包，并补心跳存活判定；2026-12-02 补 §2.6：服务端控制帧 ping 检测半开连接；2026-12-03 补 §2.7：单会话只读观看通道 `mode=viewer`（原始 PTY 字节 + `'G'` ViewerGeometry 帧，不进入多路复用、不发送 ResizeTerminal）
 > 关联：`docs/design/feat-architecture.md` §5.2（WebSocket 附着）、§6（二进制协议）
 
 ## 1. 背景与动机
@@ -44,7 +44,7 @@
 | 会话级 | `'D'` (0x44) | C→S | — | **Detach**：主动分离（关闭视图时发送） |
 | 会话级 | `'a'` (0x61) | S→C | — | Attach OK（此后开始推帧） |
 | 会话级 | `'b'` (0x62) | S→C | 原因短语 | Attach 失败（会话不存在/已销毁） |
-| 会话级 | `'E'` (0x45) | S→C | 1 字节 status | 会话事件：`0x01`=被抢占，`0x02`=已销毁 |
+| 会话级 | `'E'` (0x45) | S→C | 1 字节 status | 会话事件：`0x01`=被抢占，`0x02`=已销毁，`0x03`=进程自行退出 |
 | 会话级 | `'1'` (0x31) | C→S / S→C | 原始字节 | Input / Output |
 | 会话级 | `'3'` (0x33) | C→S / S→C | JSON / 字符串 | ResizeTerminal / SetWindowTitle |
 | 会话级 | `'4'` (0x34) | S→C | JSON | SetPreferences |
@@ -130,9 +130,10 @@ Ping 仍为**连接级**消息（5 秒周期，见 `multiplexer.ts` 的 `PING_IN
  指数退避自动重试；已有退避分钟级上限，避免长时间断网攒定时器。
 - **被抢占/销毁绝不自动重连**：收到 `'E'` `0x01`（被抢占）或 WS close
   1013 时置抑制标记，不排自动重试，也不在整条 WS 重开时被 `reattach`
-  （防止两个客户端来回抢占死循环）；收到 `'E'` `0x02`（已销毁）/AttachErr/
-  探测 gone 时直接从通道表摘除并 unregister，未来 WS 重开也不会复活。
-  前者的"重新连接"按钮仍可手动触发（手动路径清除抑制标记后走三态探测）。
+  （防止两个客户端来回抢占死循环）；收到 `'E'` `0x02`（已销毁）/
+  `0x03`（进程自行退出）/AttachErr/探测 gone 时直接从通道表摘除并
+  unregister，未来 WS 重开也不会复活。前者的"重新连接"按钮仍可手动触发
+  （手动路径清除抑制标记后走三态探测）。
 - **事件驱动即时恢复**：`window online` 或 `visibilitychange` 变为可见时，
   断开中的通道立即补一次重试并复位退避计数；附着成功后计数清零。
 - **超时防卡死**：
@@ -258,8 +259,9 @@ components/TerminalPane.vue   改用全局 multiplexer.attach(sid) 建立通道,
 - 被抢占（`'E' 0x01` / close 1013）→ 同一个 `onDisconnect` → "会话已被其他
   客户端接管"弹窗，**刻意不自动重连**、也不在 WS 重开时自动 reattach（避免
   两客户端互相抢占的死循环）；手动"重新连接"按钮仍可用；
-- 会话销毁（`'E' 0x02` / AttachErr / probe gone）→ 从通道表摘除并
-  unregister → `onGone` → "会话已销毁"弹窗。
+- 会话销毁（`'E' 0x02`）或进程自行退出（`'E' 0x03`）/ AttachErr / probe gone →
+  从通道表摘除并 unregister → `onGone` → 视图上报 `gone` → App 立即移除清单条目
+  与常驻视图（不自动重连）。
 
 ## 6. 边界与异常
 
@@ -267,7 +269,8 @@ components/TerminalPane.vue   改用全局 multiplexer.attach(sid) 建立通道,
 |---|---|
 | 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗；**无论是否开 `--reconnect`** 都自动按 0.5s 起翻倍、上限 30s、带抖动退避重连；`online`/回到可见时立即补试并复位退避 |
 | 重连时服务端不可达 | 会话探测分三态（§2.5）：**确认**会话已消失才判 gone；探测失败/超时只退避重试（0.5s 起、上限 30s、带抖动），不判死 |
-| 被抢占 / close 1013 / 会话已销毁 | 不自动重连；被抢占/已销毁通道不会在整条 WS 重开时被 reattach 复活；被抢占仍保留手动重连按钮 |
+| 被抢占 / close 1013 / 会话已销毁或进程退出 | 不自动重连；被抢占/已销毁/已退出通道不会在整条 WS 重开时被 reattach 复活；被抢占仍保留手动重连按钮 |
+| 会话进程自行退出（已附着） | 服务端在同一 WS 通道发 `'E' 0x03`；前端立即移除清单与视图，不等 status 轮询（全视图已附着时轮询会拉长到约 15s） |
 | WS 握手/重连建连超时（10s） | 丢弃该 socket、清理 connectPromise、按断线处理并排退避重试 |
 | Attach 等 Ack 超时（10s） | 结清 pending Promise、回到断开态并排退避重试；晚到 ack 不会重复 resolve/泄漏 pending |
 | 半开连接（对端已消失，TCP 无 FIN） | 双向都能发现：客户端连续 3 个应用层心跳无 Pong（前台约 15s）主动断开；服务端用控制帧 ping（10s/10s/连续 2 次）判定，关闭连接后会话回 IDLE、`--timeout` 恢复生效（§2.6） |
