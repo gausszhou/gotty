@@ -23,6 +23,7 @@ import {
 import type { TermHandle, WSHooks, WSWrapper } from './ws'
 import type { Multiplexer } from './multiplexer'
 import { currentTheme, onThemeChange } from './theme'
+import { backoffDelay } from './backoff'
 
 const decoder = new TextDecoder()
 
@@ -35,9 +36,13 @@ const REPLAY_PARSE_MAX_MS = 600
 // CAPTURE_CHUNK:每个 CaptureResult 帧携带的 base64 字符数。路由帧 payload
 // 上限 64 KiB,留足 JSON 头余量后取 24000。
 const CAPTURE_CHUNK = 24000
-// RETRY_MAX_MS:探测不到服务端时的退避上限。会话状态未知只能重试,但退避
-// 要有上界,否则长时间断网会攒下一堆定时器同时醒来。
+// 自动重连退避:即使服务端未开 --reconnect 也自动重试,首轮约 0.5s,
+// 翻倍增长,上限 30s,带抖动(防止多通道同时醒来打满刚恢复的服务端)。
+const RECONNECT_BASE_MS = 500
 const RETRY_MAX_MS = 30_000
+// Attach 等待服务端 AttachOK/AttachErr 的上界:超过就按断开处理并重试,
+// 否则 WS 半开/服务端卡住时面板会永久停在 connecting。
+const ATTACH_TIMEOUT_MS = 10_000
 
 // SessionChannel 是一条逻辑会话通道的浏览器侧桥接:它绑定一个 TermHandle
 // (xterm 能力),把服务端帧翻译成终端写/标题/握手事件,把终端输入/尺寸翻译成
@@ -56,12 +61,19 @@ class SessionChannel {
     // 显示成乱码。
     private inputEnabled = false
     private closed = false
-    private reconnectSeconds = 0
-    // 连续"探测不到服务端"的次数,用于指数退避;成功附着后清零。
+    // 是否已经完成过一次 AttachOK(决定整条 WS 重开时是否值得自动重连)。
+    private everAttachSent = false
+    private attached = false
+    // 被抢占 / close 1013 后置位:自动重连与 WS 重开时的 reattach 都必须跳过,
+    // 避免抢占乒乓;只有用户手动点"重新连接"才清除并允许再试。
+    private suppressAuto = false
+    private reconnecting = false
+    // 连续重连失败次数,用于指数退避;AttachOK 成功后清零。
     private reconnectAttempt = 0
 
     private gateTimer: ReturnType<typeof setTimeout> | null = null
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    private attachTimer: ReturnType<typeof setTimeout> | null = null
     // onWriteParsed 回调的退订;重放解析完成后清理,防跨连接残留。
     private parsedUnsub: (() => void) | null = null
     // 主题订阅:源页面切换主题时立即上报当前会话,供观看页保持一致。
@@ -78,6 +90,10 @@ class SessionChannel {
         this.themeUnsub = onThemeChange((theme) => {
             if (!this.closed) this.mux.send(this.sid, MSG_THEME, theme)
         })
+        // 网络恢复 / 页面回到前台时立即唤醒退避中的重连并复位计数;
+        // 页面隐藏期间不主动发请求。
+        window.addEventListener('online', this.onOnline)
+        document.addEventListener('visibilitychange', this.onVisibilityChange)
     }
 
     // bindTerminal:把 xterm 的输入/尺寸事件桥接到本通道的路由发送。
@@ -102,14 +118,36 @@ class SessionChannel {
             this.gateTimer = null
         }
         this.gateTimer = setTimeout(() => {
+            this.gateTimer = null
             this.inputEnabled = true
         }, REPLAY_GATE_MAX_MS)
     }
 
-    // reattach:(重)附着本通道:重置门控并发送 Attach 帧。
+    // reattach:(重)附着本通道:重置门控、发送 Attach 帧并启动 ack 超时。
+    // 超时后由 mux 结清 pending 并让本通道走断开/退避重试。
     reattach(): void {
+        if (this.closed || this.suppressAuto) return
+        this.everAttachSent = true
+        this.clearReconnectTimer()
+        this.clearAttachTimer()
         this.startGate()
         this.mux.send(this.sid, MSG_ATTACH)
+        this.attachTimer = setTimeout(() => {
+            this.attachTimer = null
+            this.onAttachTimeout()
+        }, ATTACH_TIMEOUT_MS)
+    }
+
+    // onTransportOpen:整条 WS (重)开时由 Multiplexer 调用。不要直接把所有
+    // 通道盲目 reattach:先走一遍 resolveSession 三态探测(保留 gone 时重建
+    // 语义),也不复活已被抢占/抑制的通道。首次 attach 尚未发过的通道跳过,
+    // 由 Multiplexer.attach 自己在 ensureConnected 之后发送。
+    onTransportOpen(): void {
+        if (this.closed || this.suppressAuto) return
+        if (!this.everAttachSent) return
+        if (this.attached || this.reconnecting) return
+        this.clearReconnectTimer()
+        void this.reconnect()
     }
 
     // reportLatency:连接级 RTT 测量的回调入口(Multiplexer 广播给所有通道)。
@@ -120,9 +158,15 @@ class SessionChannel {
     // onAttached:服务端确认 Attach(AttachOK)。触发组件 onConnect,并补发
     // 一次初始尺寸(PTY 据此从服务端默认尺寸切换到客户端真实尺寸)。
     onAttached(): void {
-        this.hooks.onConnect?.()
+        if (this.closed || this.suppressAuto) return
+        this.clearAttachTimer()
+        this.clearReconnectTimer()
+        const firstOrRecovered = !this.attached
+        this.attached = true
+        this.everAttachSent = true
         // 附着成功 = 本轮断线结束:清掉落后的退避计数。
         this.reconnectAttempt = 0
+        if (firstOrRecovered) this.hooks.onConnect?.()
         const { columns, rows } = this.term.info()
         if (saneSize(columns, rows)) {
             this.mux.send(this.sid, MSG_RESIZE, JSON.stringify({ columns, rows }))
@@ -148,7 +192,8 @@ class SessionChannel {
                 // xterm 构造参数已配置,无需动态应用。
                 break
             case MSG_RECONNECT:
-                this.reconnectSeconds = Number(decoder.decode(payload)) || 0
+                // 兼容旧服务端的 SetReconnect 帧。弱网 P0 后断线自动重连不再由
+                // --reconnect 授权(固定从 0.5s 退避重试),这里仅消费帧不再生效。
                 break
             case MSG_REPLAY_DONE:
                 this.onReplayDone()
@@ -208,16 +253,27 @@ class SessionChannel {
     private onEvent(payload: Uint8Array): void {
         const status = payload.length > 0 ? payload[0] : 0
         if (status === EVENT_DESTROYED) {
+            // 已销毁是终态:从通道表摘除并 unregister,未来整条 WS 重开也不会
+            // 把它 reattach 复活,也不排任何自动重试。
+            this.mux.releaseChannel(this)
+            this.unregister()
             this.hooks.onGone?.()
-        } else {
-            // 被抢占(0x01)或未知事件:显示断开弹窗。刻意不自动重连,
-            // 避免两个客户端来回抢占死循环(设计稿 §3.2)。
-            const msg =
-                status === EVENT_PREEMPTED
-                    ? 'Session is already attached by another client'
-                    : 'Session ended'
-            this.hooks.onDisconnect?.(msg)
+            return
         }
+        if (status === EVENT_PREEMPTED) {
+            // 被抢占:禁止自动重连与 WS 重开时的 reattach(避免两客户端互相抢占
+            // 死循环),但保留手动"重新连接"按钮的入口(manualReconnect 会清标记)。
+            this.suppressAuto = true
+            this.attached = false
+            this.inputEnabled = false
+            this.clearTimers()
+            this.term.deactivate()
+            this.mux.settlePendingAttach(this.sid, this)
+            this.hooks.onDisconnect?.('Session is already attached by another client')
+            return
+        }
+        // 未知事件:按既有断开语义显示弹窗(不额外抑制自动重连)。
+        this.hooks.onDisconnect?.('Session ended')
     }
 
     // onCaptureRequest:attached 截图引擎的服务端请求(capture-design.md §8)。
@@ -255,17 +311,54 @@ class SessionChannel {
         }
     }
 
-    // onConnClose:底层 WS 整体断开(网络/服务重启)。通知组件、安排重连。
-    onConnClose(message: string): void {
+    // onConnClose:底层 WS 整体断开(网络/服务重启/握手失败)。通知组件、
+    // 清理定时器,并按指数退避自动重连(即使未开 --reconnect)。
+    // retryable=false 用于 close 1013(被抢占):只弹窗、不重试也不允许 WS
+    // 重开后自动 reattach。
+    onConnClose(message: string, retryable = true): void {
+        if (this.closed) return
         this.clearTimers()
+        this.attached = false
         this.inputEnabled = false
         this.term.deactivate()
-        this.hooks.onDisconnect?.(message)
-        if (this.reconnectSeconds > 0 && !this.closed) {
-            this.reconnectTimer = setTimeout(() => {
-                void this.reconnect()
-            }, this.reconnectSeconds * 1000)
+        // 连接已断:首次 attach 还在等 ack 的 Promise 必须结清,否则组件
+        // 会一直停在 connecting(等待后续超时兜底也不该拖 10s)。
+        this.mux.settlePendingAttach(this.sid, this)
+        if (!retryable) {
+            this.suppressAuto = true
+            this.hooks.onDisconnect?.(message)
+            return
         }
+        if (this.suppressAuto) return
+        this.hooks.onDisconnect?.(message)
+        this.scheduleReconnectRetry()
+    }
+
+    // onAttachTimeout:Attach 帧发出后 10s 内没等到 AttachOK/AttachErr。
+    // 清理 pending 让首次 attach 的 Promise 返回、触发断开态并进入自动重试,
+    // 避免 TerminalPane 永久停在 connecting;服务端晚到的 ack 仍会被 dispatch
+    // 接收(此时 pending 已清,promise 不会重复 resolve)。
+    private onAttachTimeout(): void {
+        if (this.closed) return
+        this.mux.settlePendingAttach(this.sid, this)
+        if (this.suppressAuto) return
+        logger.warn('mux', 'attach timeout (sid=%s)', this.sid)
+        this.attached = false
+        this.inputEnabled = false
+        this.term.deactivate()
+        this.hooks.onDisconnect?.(SERVER_UNREACHABLE)
+        this.scheduleReconnectRetry()
+    }
+
+    // manualReconnect:用户点弹窗"重新连接"。允许从被抢占的抑制态恢复,
+    // 并复位退避后立即走一次三态探测。
+    manualReconnect(): void {
+        if (this.closed) return
+        this.suppressAuto = false
+        this.reconnectAttempt = 0
+        this.clearReconnectTimer()
+        if (this.reconnecting) return
+        void this.reconnect()
     }
 
     // reconnect:重连(自动定时器或弹窗"重连"按钮)。第一步永远先探测会话
@@ -276,53 +369,91 @@ class SessionChannel {
     //                  重试。这里绝不能判成 gone:那会把一次服务重启变成
     //                  不可恢复的终态,而会话其实还在服务端跑着。
     async reconnect(): Promise<void> {
-        this.clearTimers()
-        if (this.closed) return
-        const res = await this.hooks.resolveSession?.()
-        // 探测是异步的:期间视图可能已被关闭(通道 unregister),此时不该再
-        // 回调或排重试。
-        if (this.closed) return
-        // 没有探测钩子(不常见):无法判断,直接尝试重附着。
-        if (!res || res.kind === 'alive') {
-            this.reconnectAttempt = 0
-            this.term.reset()
-            this.mux.reconnectNow(this.sid)
-            return
+        if (this.closed || this.suppressAuto || this.reconnecting) return
+        this.reconnecting = true
+        this.clearReconnectTimer()
+        this.clearAttachTimer()
+        try {
+            const res = await this.hooks.resolveSession?.()
+            if (this.closed) return
+            // 探测期间服务端晚到的 ack 可能已经恢复附着;此时不再重复重连。
+            if (this.attached) return
+            // 没有探测钩子(不常见):无法判断,直接尝试重附着。
+            if (!res || res.kind === 'alive') {
+                this.term.reset()
+                await this.mux.reconnectNow(this.sid)
+                return
+            }
+            if (res.kind === 'gone') {
+                this.markGone()
+                return
+            }
+            // 探测失败:把视图从"connecting"拉回"disconnected",否则用户点了
+            // 重连后弹窗消失、只剩一块黑屏,而服务端可能几十秒都还没回来。
+            this.hooks.onDisconnect?.(SERVER_UNREACHABLE)
+            this.scheduleReconnectRetry()
+        } catch (err) {
+            // resolveSession 约定不抛;兜底仍按 unreachable 退避,绝不判 gone。
+            logger.warn('mux', 'reconnect failed (sid=%s): %s', this.sid, err)
+            if (!this.closed && !this.suppressAuto) {
+                this.hooks.onDisconnect?.(SERVER_UNREACHABLE)
+                this.scheduleReconnectRetry()
+            }
+        } finally {
+            this.reconnecting = false
         }
-        if (res.kind === 'gone') {
-            this.hooks.onGone?.()
-            return
-        }
-        // 探测失败:把视图从"connecting"拉回"disconnected",否则用户点了
-        // 重连后弹窗消失、只剩一块黑屏,而服务端可能几十秒都还没回来。
-        this.hooks.onDisconnect?.(SERVER_UNREACHABLE)
-        this.scheduleReconnectRetry()
     }
 
-    // scheduleReconnectRetry:探测不到服务端时退避重试(1s 起、翻倍、上限
-    // 30s)。自动重连与手动重连都走这里 —— 用户点过一次"重连"就意味着
-    // 他希望接上,服务端恢复后自动接上比让他反复点更合理。
+    // markGone:确认会话已不存在(AttachErr / probe gone / 重建被拒)。
+    // 摘除通道并 unregister,防止未来整条 WS 重开时被 reattach 复活。
+    private markGone(): void {
+        this.mux.releaseChannel(this)
+        this.unregister()
+        this.hooks.onGone?.()
+    }
+
+    // scheduleReconnectRetry:探测不到服务端/连接断开时退避重试
+    // (0.5s 起、翻倍、上限 30s,带抖动)。
     private scheduleReconnectRetry(): void {
-        if (this.closed) return
+        if (this.closed || this.suppressAuto) return
+        this.clearReconnectTimer()
         this.reconnectAttempt++
-        const base = Math.max(1, this.reconnectSeconds || 1) * 1000
-        // 2^n 最多 32 倍,再被 RETRY_MAX_MS 兜住,避免 n 很大时溢出。
-        const exp = Math.min(this.reconnectAttempt - 1, 5)
-        const delay = Math.min(base * 2 ** exp, RETRY_MAX_MS)
+        const delay = backoffDelay(this.reconnectAttempt, RECONNECT_BASE_MS, RETRY_MAX_MS)
         logger.info(
             'mux',
-            'session probe unreachable (sid=%s), retry #%d in %dms',
+            'reconnect scheduled (sid=%s) attempt #%d in %dms',
             this.sid,
             this.reconnectAttempt,
             delay,
         )
         this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null
             void this.reconnect()
         }, delay)
     }
 
-    // unregister:通道级释放(Detach/AttachErr)。摘除终端回调、标记关闭。
-    // 注意:从路由表删除由调用方(Multiplexer.detach / dispatch)负责。
+    // wakeReconnect:online / 页面回到可见时立即补一次重试并复位退避。
+    // 只在确实处于"曾经附着过、当前断开且不在重连中"的通道上触发。
+    private wakeReconnect(): void {
+        if (this.closed || this.suppressAuto) return
+        if (!this.everAttachSent || this.attached || this.reconnecting) return
+        this.reconnectAttempt = 0
+        this.clearReconnectTimer()
+        void this.reconnect()
+    }
+
+    private readonly onOnline = () => {
+        if (document.hidden) return
+        this.wakeReconnect()
+    }
+
+    private readonly onVisibilityChange = () => {
+        if (document.hidden) return
+        this.wakeReconnect()
+    }
+
+    // unregister:通道级释放(Detach/AttachErr/销毁)。摘除终端回调、标记关闭。
+    // 注意:从路由表删除由调用方(Multiplexer.detach / dispatch / markGone)负责。
     unregister(): void {
         this.closed = true
         this.clearTimers()
@@ -330,18 +461,36 @@ class SessionChannel {
         this.parsedUnsub = null
         this.themeUnsub?.()
         this.themeUnsub = null
+        window.removeEventListener('online', this.onOnline)
+        document.removeEventListener('visibilitychange', this.onVisibilityChange)
         this.term.deactivate()
     }
 
-    private clearTimers(): void {
-        if (this.gateTimer) {
-            clearTimeout(this.gateTimer)
-            this.gateTimer = null
-        }
+    private clearReconnectTimer(): void {
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer)
             this.reconnectTimer = null
         }
+    }
+
+    private clearAttachTimer(): void {
+        if (this.attachTimer) {
+            clearTimeout(this.attachTimer)
+            this.attachTimer = null
+        }
+    }
+
+    private clearGateTimer(): void {
+        if (this.gateTimer) {
+            clearTimeout(this.gateTimer)
+            this.gateTimer = null
+        }
+    }
+
+    private clearTimers(): void {
+        this.clearGateTimer()
+        this.clearAttachTimer()
+        this.clearReconnectTimer()
     }
 }
 

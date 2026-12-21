@@ -55,25 +55,80 @@ export class APIError extends Error {
     }
 }
 
-export async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
+// REST 请求默认超时:弱网下请求可能一直占着连接、页面停在 loading/connecting,
+// 必须给一个上界。图片粘贴等大请求在调用点显式覆盖(见 pasteImages)。
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000
+const DELETE_TIMEOUT_MS = 8_000
+const PAGE_TITLE_TIMEOUT_MS = 5_000
+// 图片上传体积可达 20MB,给足 2 分钟,不能套用 10s 的短超时。
+const PASTE_IMAGES_TIMEOUT_MS = 120_000
+
+export interface FetchJSONOptions {
+    // 覆盖默认超时;0 表示禁用超时(仅用于明确不设短超时的请求)。
+    timeoutMs?: number;
+    // 调用方自己的取消信号(例如 status 轮询的 8s AbortController)。
+    signal?: AbortSignal;
+}
+
+export async function fetchJSON<T>(
+    url: string,
+    init?: RequestInit,
+    options?: FetchJSONOptions,
+): Promise<T> {
     const method = init?.method || 'GET';
     logger.debug('api', '%s %s', method, url);
-    const res = await fetch(url, init);
-    if (!res.ok) {
-        // 优先透出服务端 JSON 错误体,如 {"error":"no command given"}
-        let message = `request to ${url} failed with status ${res.status}`;
-        try {
-            const body = await res.json();
-            if (body && typeof body.error === 'string') {
-                message = body.error;
-            }
-        } catch {
-            // 非 JSON 错误体,用默认消息
-        }
-        logger.warn('api', '%s %s -> %d: %s', method, url, res.status, message);
-        throw new APIError(res.status, message);
+
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const externalSignal = options?.signal ?? init?.signal ?? undefined;
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
-    return res.json() as Promise<T>;
+    if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, timeoutMs);
+    }
+
+    try {
+        const res = await fetch(url, { ...init, signal: controller.signal });
+        if (!res.ok) {
+            // 优先透出服务端 JSON 错误体,如 {"error":"no command given"}
+            let message = `request to ${url} failed with status ${res.status}`;
+            try {
+                const body = await res.json();
+                if (body && typeof body.error === 'string') {
+                    message = body.error;
+                }
+            } catch (bodyErr) {
+                // 读取错误体时被超时/取消打断:不能误判成服务端明确响应
+                if (timedOut || controller.signal.aborted) throw bodyErr;
+                // 非 JSON 错误体,用默认消息
+            }
+            logger.warn('api', '%s %s -> %d: %s', method, url, res.status, message);
+            throw new APIError(res.status, message);
+        }
+        return (await res.json()) as T;
+    } catch (err) {
+        if (err instanceof APIError) throw err;
+        if (timedOut) {
+            // 超时必须保持为普通 Error(不是 APIError):probeSession/rebuildSession
+            // 靠"是否 APIError"区分服务端明确拒绝与网络没问到,超时属于后者。
+            const timeoutErr = new Error(`request to ${url} timed out after ${timeoutMs}ms`);
+            timeoutErr.name = 'TimeoutError';
+            logger.warn('api', '%s %s timed out after %dms', method, url, timeoutMs);
+            throw timeoutErr;
+        }
+        throw err;
+    } finally {
+        if (timer) clearTimeout(timer);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
 }
 
 // createSession 新建会话;command 为空时服务端回退到默认命令($SHELL)。
@@ -93,9 +148,10 @@ export async function createSession(
     });
 }
 
-// checkSessions 批量查询清单中 id 的存活状态(2s 轮询):
+// checkSessions 批量查询清单中 id 的存活状态:
 // 返回存活的会话,清单中未返回的 id 即服务端已无存活记录。
-export async function checkSessions(ids: string[]): Promise<SessionInfo[]> {
+// signal 由 App 轮询传入(8s 超时),避免弱网下一次请求挂死整轮状态刷新。
+export async function checkSessions(ids: string[], signal?: AbortSignal): Promise<SessionInfo[]> {
     if (ids.length === 0) return [];
     const data = await fetchJSON<{ sessions: Record<string, SessionInfo> }>(
         '/api/sessions/status',
@@ -104,6 +160,7 @@ export async function checkSessions(ids: string[]): Promise<SessionInfo[]> {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ids }),
         },
+        { signal },
     );
     return data.sessions ? Object.values(data.sessions) : [];
 }
@@ -150,10 +207,14 @@ export async function probeSession(id: string): Promise<SessionProbe> {
 }
 
 export async function destroySession(id: string): Promise<void> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
     try {
-        await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+        await fetch(`/api/sessions/${id}`, { method: 'DELETE', signal: controller.signal });
     } catch {
-        // 会话可能已经不存在
+        // 会话可能已经不存在;超时也静默,避免页签销毁按钮一直挂着
+    } finally {
+        clearTimeout(timer);
     }
 }
 
@@ -172,17 +233,24 @@ export interface PasteImagesResult {
 // pasteImages 上传剪贴板图片;服务端把它们写成临时文件,并把绝对路径作为
 // 一次 paste 注入 PTY(opencode 等程序会读路径成为附件)。
 export async function pasteImages(sessionId: string, images: PastedImage[]): Promise<PasteImagesResult> {
-    return fetchJSON<PasteImagesResult>(`/api/sessions/${sessionId}/paste-image`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images }),
-    });
+    return fetchJSON<PasteImagesResult>(
+        `/api/sessions/${sessionId}/paste-image`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ images }),
+        },
+        { timeoutMs: PASTE_IMAGES_TIMEOUT_MS },
+    );
 }
 
 // getPageTitle 读取部署级页面标题(设置弹窗保存、服务端持久化,
 // 展示在浏览器标签页上;空字符串 = 未设置)。
+// boot 会 await 它,超时设短一些(5s),避免弱网下拖住首屏恢复。
 export async function getPageTitle(): Promise<string> {
-    const data = await fetchJSON<{ title: string }>('/api/title');
+    const data = await fetchJSON<{ title: string }>('/api/title', undefined, {
+        timeoutMs: PAGE_TITLE_TIMEOUT_MS,
+    });
     return data.title || '';
 }
 

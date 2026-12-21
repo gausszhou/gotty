@@ -47,6 +47,11 @@ const PING_INTERVAL_MS = 5000
 // 取 3:偶发丢一两个包不误杀,而前台场景下最多 ~15s 就能发现死连接。
 const PONG_MISS_LIMIT = 3
 
+// WS_OPEN_TIMEOUT_MS:首次握手/重连建连的上界。浏览器 WebSocket 在黑洞网络
+// 下可能长时间停在 CONNECTING,没有超时会让 connectPromise 永远挂着,
+// 视图停在 connecting 且不会重试。
+const WS_OPEN_TIMEOUT_MS = 10_000
+
 // Multiplexer 拥有单条 WebSocket,并维护 sid -> SessionChannel 的路由表。
 class Multiplexer {
     private ws: WebSocket | null = null
@@ -87,16 +92,19 @@ class Multiplexer {
         try {
             await this.ensureConnected()
         } catch (err) {
-            // 传输层在握手前就失败:通道已注册,稍后用户点重连可重建连接。
+            // 传输层在握手前就失败/超时:open() 已统一 teardown 通知通道并排重试,
+            // 这里仍把 wrapper 交给组件,让它能挂上状态/手动重连入口。
             logger.warn('mux', 'connect failed (sid=%s): %s', sid, err)
-            hooks.onDisconnect?.('Connection failed')
             return wrapper
         }
+        // 等待连接期间通道可能已被关闭/释放(例如组件卸载或测试清理),
+        // 或连接刚好又断开(已由 onConnClose 排重试):此时不再挂 pending。
+        if (this.channels.get(sid) !== channel) return wrapper
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return wrapper
 
-        channel.startGate()
-        this.send(sid, MSG_ATTACH)
         return new Promise<WSWrapper>((resolve) => {
             this.pending.set(sid, resolve)
+            channel.reattach()
         })
     }
 
@@ -107,17 +115,43 @@ class Multiplexer {
         if (!ch) return
         this.send(sid, MSG_DETACH)
         this.channels.delete(sid)
+        this.settlePendingAttach(sid, ch)
         ch.unregister()
     }
 
-    // reconnectNow 在 WS 已开时仅重附着该 sid;WS 未开则(重)开连接,
-    // onopen 会把所有已注册通道一并重附着。
-    reconnectNow(sid: string): void {
+    // settlePendingAttach 结清某个 sid 上等待 AttachOK 的首次 attach Promise
+    // (超时/断线/ detach 时调用),保证组件不会永久 connecting;重复调用安全。
+    settlePendingAttach(sid: string, channel: SessionChannel): void {
+        const resolve = this.pending.get(sid)
+        if (!resolve) return
+        this.pending.delete(sid)
+        resolve(channel.wrapper)
+    }
+
+    // releaseChannel 把通道从路由表摘除并结清 pending(销毁/确认 gone 时):
+    // 之后整条 WS 重开也不会再走到它,杜绝被销毁会话被 reattach 复活。
+    releaseChannel(channel: SessionChannel): void {
+        if (this.channels.get(channel.sid) !== channel) return
+        this.channels.delete(channel.sid)
+        this.settlePendingAttach(channel.sid, channel)
+    }
+
+    // reconnectNow 在 WS 已开时仅重附着该 sid;WS 未开则(重)开连接并在
+    // 建连成功后重附着。连接失败由 open() 的统一失败路径通知通道排重试。
+    async reconnectNow(sid: string): Promise<void> {
+        const channel = this.channels.get(sid)
+        if (!channel) return
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.channels.get(sid)?.reattach()
-        } else {
-            void this.ensureConnected()
+            channel.reattach()
+            return
         }
+        try {
+            await this.ensureConnected()
+        } catch {
+            return
+        }
+        if (this.channels.get(sid) !== channel) return
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) channel.reattach()
     }
 
     // send 包裹路由头写一帧到共享 WS。WS 未就绪时静默丢弃(重附着后会重发尺寸)。
@@ -137,28 +171,78 @@ class Multiplexer {
     private ensureConnected(): Promise<void> {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve()
         if (this.connectPromise) return this.connectPromise
-        this.connectPromise = this.open()
-        return this.connectPromise
+        const promise = this.open()
+        this.connectPromise = promise
+        const clear = () => {
+            if (this.connectPromise === promise) this.connectPromise = null
+        }
+        promise.then(clear, clear)
+        return promise
     }
 
     private open(): Promise<void> {
         return new Promise<void>((resolve, reject) => {
             const scheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://'
             const url = `${scheme}${window.location.host}/ws`
-            const ws = new WebSocket(url, WS_PROTOCOLS)
+            let ws: WebSocket
+            try {
+                ws = new WebSocket(url, WS_PROTOCOLS)
+            } catch (err) {
+                const message = 'Connection failed'
+                logger.warn('mux', 'websocket constructor failed: %s', err)
+                // 构造即失败也要走统一 teardown,通知已注册通道进入退避重试。
+                this.teardown(message, 1006)
+                reject(new Error(message))
+                return
+            }
             // 关键:二进制消息必须以 ArrayBuffer 到达,默认 Blob 会被丢弃。
             ws.binaryType = 'arraybuffer'
             this.ws = ws
 
-            ws.onopen = () => {
-                // 已经不是当前连接(被更早的 error/重连替换掉):旧 socket 的
-                // 任何事件都必须整段忽略,否则它会用旧状态覆盖新连接。
+            let settled = false
+            let openTimer: ReturnType<typeof setTimeout> | null = null
+
+            const failSocket = (message: string, code: number) => {
+                // 已经不是当前连接(超时后重连替换了旧 socket):旧事件整段忽略。
                 if (this.ws !== ws) return
+                if (openTimer) {
+                    clearTimeout(openTimer)
+                    openTimer = null
+                }
+                // 先摘引用并通知通道(teardown 会清 connectPromise),再关旧 socket;
+                // 旧 socket 迟到的 open/close/message 会被 this.ws !== ws 守卫丢弃。
+                this.teardown(message, code)
+                try {
+                    ws.close()
+                } catch {
+                    // 已 CLOSING/CLOSED:忽略
+                }
+                if (!settled) {
+                    settled = true
+                    reject(new Error(message))
+                }
+            }
+
+            openTimer = setTimeout(() => {
+                if (this.ws !== ws) return
+                logger.warn('mux', 'websocket open timed out after %dms', WS_OPEN_TIMEOUT_MS)
+                failSocket('Connection timed out', 1006)
+            }, WS_OPEN_TIMEOUT_MS)
+
+            ws.onopen = () => {
+                if (this.ws !== ws) return
+                if (openTimer) {
+                    clearTimeout(openTimer)
+                    openTimer = null
+                }
+                settled = true
                 this.connectPromise = null
                 this.startPing()
-                // 整条连接(重)开:重附着所有已注册通道(各自会重新握手 + 重新门控输入)。
-                for (const ch of this.channels.values()) ch.reattach()
+                logger.info('mux', 'websocket open')
                 resolve()
+                // 整条连接恢复:让所有曾经附着过的通道各自走三态探测后重附着
+                // (被抢占抑制/已销毁的通道已在 onTransportOpen 内跳过)。
+                for (const ch of [...this.channels.values()]) ch.onTransportOpen()
             }
             ws.onmessage = (ev) => {
                 if (this.ws !== ws) return
@@ -168,15 +252,22 @@ class Multiplexer {
                 // 同 onopen:stale socket 的 close 既不能清掉新连接的心跳,
                 // 也不能把通道误报成"已断开"。
                 if (this.ws !== ws) return
-                this.onClose(ev)
+                const message = disconnectMessage(ev.code, ev.reason)
+                if (!settled) {
+                    failSocket(message, ev.code)
+                } else {
+                    if (openTimer) {
+                        clearTimeout(openTimer)
+                        openTimer = null
+                    }
+                    this.teardown(message, ev.code)
+                }
             }
             ws.onerror = () => {
                 if (this.ws !== ws) return
-                // 真实 code/reason 由紧随的 onclose 给出;此处仅终止首次连接 Promise。
-                if (this.connectPromise) {
-                    this.connectPromise = null
-                    reject(new Error('websocket error'))
-                }
+                // error 后 onclose 通常紧跟;这里直接走统一失败路径,避免只有
+                // error 没有 close 时干等 10s 超时才触发重连。
+                failSocket(disconnectMessage(1006, ''), 1006)
             }
         })
     }
@@ -253,11 +344,7 @@ class Multiplexer {
         channel.handleFrame(type, payload)
     }
 
-    private onClose(ev: CloseEvent): void {
-        this.teardown(disconnectMessage(ev.code, ev.reason), ev.code)
-    }
-
-    // teardown:连接失效的统一收敛点(真实 close 与心跳超时共用)。
+    // teardown:连接失效的统一收敛点(真实 close、握手失败/超时、心跳超时共用)。
     // 必须把 this.ws 摘成 null:浏览器 WebSocket 没有 terminate(),close() 在
     // 半开连接上可能迟迟不回调 onclose。先摘引用并自己收尾,才能保证"界面
     // 立刻显示断开、重连立刻能建新连接",而旧 socket 迟到的事件会被 open()
@@ -270,9 +357,11 @@ class Multiplexer {
         this.connectPromise = null
         this.ws = null
         logger.info('mux', 'connection down code=%d msg=%s', code, message)
-        // 连接整体断开:所有通道收 onDisconnect(各自按 reconnectSeconds 安排重连)。
-        // 通道保持注册,以便重连后 onopen 重新附着它们。
-        for (const ch of this.channels.values()) ch.onConnClose(message)
+        // 连接整体断开:所有通道收 onConnClose,按退避自动重试(close 1013
+        // 被抢占除外)。通道保持注册(被抢占/销毁的另行摘除或抑制),重连后
+        // 通过 onTransportOpen 走三态探测再重附着。
+        const retryable = code !== 1013
+        for (const ch of [...this.channels.values()]) ch.onConnClose(message, retryable)
     }
 
     // markDead:连续 PONG_MISS_LIMIT 个心跳没有回应 → 判定连接已死(半开/黑洞)。
@@ -348,7 +437,8 @@ class Multiplexer {
         return {
             close: () => this.detach(channel.sid),
             reconnect: () => {
-                void channel.reconnect()
+                // 手动重连:允许从被抢占抑制态恢复,与自动重连路径区分。
+                channel.manualReconnect()
             },
         }
     }

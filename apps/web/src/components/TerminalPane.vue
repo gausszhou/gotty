@@ -88,6 +88,7 @@ import MobileKeyBar from './MobileKeyBar.vue'
 import { SERVER_UNREACHABLE, type TermHandle, type SessionResolution, type WSWrapper } from '../utils/ws'
 import { multiplexer } from '../utils/multiplexer'
 import { probeSession, createSession, APIError } from '../utils/api'
+import { backoffDelay } from '../utils/backoff'
 import { t } from '../utils/i18n'
 import { findManifestEntry, upsertManifest } from '../utils/manifest'
 import { logger } from '../utils/logger'
@@ -418,11 +419,15 @@ const termHandle: TermHandle = {
 }
 
 // ── 附着期退避重试(服务端暂不可达时) ────────────────────────────────
-// 与 session-channel 的通道级退避同一策略:1s 起、翻倍、上限 30s。
-// 只管"还没建立通道"的首次附着;通道已存在后的重连由 channel 自己退避。
+// 与 session-channel / App 轮询同一策略:0.5s 起、翻倍、上限 30s,带抖动。
+// 只管"还没建立通道"的首次附着(包括 resolveSession unreachable);
+// 通道已存在后的断线重连由 channel 自己退避。
+const RETRY_BASE_MS = 500
 const RETRY_MAX_MS = 30_000
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryAttempt = 0
+// 组件卸载后不能再排重试/写状态(异步 attach 可能晚于 unmount 返回)。
+let disposed = false
 
 function clearRetryTimer() {
     if (retryTimer) {
@@ -432,16 +437,39 @@ function clearRetryTimer() {
 }
 
 function scheduleAttachRetry() {
+    if (disposed) return
     retryAttempt++
-    const delay = Math.min(1000 * 2 ** Math.min(retryAttempt - 1, 5), RETRY_MAX_MS)
+    const delay = backoffDelay(retryAttempt, RETRY_BASE_MS, RETRY_MAX_MS)
     logger.info('attach', 'server unreachable, retry #%d in %dms (session=%s)', retryAttempt, delay, props.sessionId)
     clearRetryTimer()
-    retryTimer = setTimeout(() => attach(true), delay)
+    retryTimer = setTimeout(() => {
+        retryTimer = null
+        if (!disposed) void attach(true)
+    }, delay)
+}
+
+// online / 页面回到可见:若正在等首次附着重试,立即重试并复位退避。
+// (通道已存在时由 SessionChannel 自己的监听器负责。)
+function wakeAttachRetry() {
+    if (disposed || document.hidden) return
+    if (!retryTimer) return
+    retryAttempt = 0
+    clearRetryTimer()
+    void attach(true)
+}
+
+function onWindowOnline() {
+    wakeAttachRetry()
+}
+
+function onVisibilityChange() {
+    wakeAttachRetry()
 }
 
 // attach 建立(或重建)通道。silent=true 时不重置连接态与弹窗文案 ——
 // 退避重试的每次尝试都不该让"已断开"弹窗闪一下再消失。
 function attach(silent = false) {
+    if (disposed) return
     if (!silent) {
         // 用户手动点击/首次挂载:收起此前排的退避重试,避免两条重试链并存。
         clearRetryTimer()
@@ -452,6 +480,7 @@ function attach(silent = false) {
 
     void (async () => {
         const res = await resolveSession()
+        if (disposed) return
         if (res.kind === 'unreachable') {
             // 服务端暂时不可达(启动中/重启中):会话状态未知,不能判死,
             // 保持"已断开"并退避重试,服务端恢复后自动接上。
@@ -471,33 +500,57 @@ function attach(silent = false) {
         }
         logger.info('attach', 'session resolved ok (session=%s)', res.id)
 
-        wsWrapper = await multiplexer.attach(res.id, termHandle, {
-            onConnect: () => {
-                logger.info('attach', 'connected (session=%s)', props.sessionId)
-                clearRetryTimer()
-                retryAttempt = 0
-                connState.value = 'connected'
-            },
-            onDisconnect: (message) => {
-                logger.warn('attach', 'disconnected (session=%s): %s', props.sessionId, message)
-                connState.value = 'disconnected'
-                // 服务端暂时不可达是标记而非文案:换成当前语言的提示
-                overlayMessage.value = message === SERVER_UNREACHABLE ? t('dialog.unreachable') : message
-                emit('latency', null)
-            },
-            onGone: () => {
-                logger.warn('attach', 'gone (session=%s)', props.sessionId)
-                connState.value = 'gone'
-                overlayMessage.value = t('dialog.goneMsg')
-                emit('latency', null)
-            },
-            onLatency: (ms) => emit('latency', ms),
-            resolveSession,
-        })
+        let wrapper: WSWrapper
+        try {
+            wrapper = await multiplexer.attach(res.id, termHandle, {
+                onConnect: () => {
+                    if (disposed) return
+                    logger.info('attach', 'connected (session=%s)', props.sessionId)
+                    clearRetryTimer()
+                    retryAttempt = 0
+                    connState.value = 'connected'
+                },
+                onDisconnect: (message) => {
+                    if (disposed) return
+                    logger.warn('attach', 'disconnected (session=%s): %s', props.sessionId, message)
+                    connState.value = 'disconnected'
+                    // 服务端暂时不可达是标记而非文案:换成当前语言的提示
+                    overlayMessage.value = message === SERVER_UNREACHABLE ? t('dialog.unreachable') : message
+                    emit('latency', null)
+                },
+                onGone: () => {
+                    if (disposed) return
+                    logger.warn('attach', 'gone (session=%s)', props.sessionId)
+                    connState.value = 'gone'
+                    overlayMessage.value = t('dialog.goneMsg')
+                    emit('latency', null)
+                },
+                onLatency: (ms) => {
+                    if (!disposed) emit('latency', ms)
+                },
+                resolveSession,
+            })
+        } catch (err) {
+            if (disposed) return
+            logger.warn('attach', 'multiplexer attach failed (session=%s): %s', props.sessionId, err)
+            connState.value = 'disconnected'
+            overlayMessage.value = t('dialog.unreachable')
+            emit('latency', null)
+            scheduleAttachRetry()
+            return
+        }
+        if (disposed) {
+            // 组件在等待 attach ack 期间卸载:释放刚建好的通道。
+            wrapper.close()
+            return
+        }
+        wsWrapper = wrapper
     })()
 }
 
 function reconnect() {
+    retryAttempt = 0
+    clearRetryTimer()
     connState.value = 'connecting'
     overlayMessage.value = ''
     if (wsWrapper) {
@@ -513,6 +566,10 @@ function close() {
 }
 
 onMounted(() => {
+    disposed = false
+    // 首次附着若因服务端不可达在退避,online/回到可见时立即补一次。
+    window.addEventListener('online', onWindowOnline)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     attach()
     // 粗指针媒体查询:触屏设备才渲染按键栏(桌面外观保持不变)。
     try {
@@ -556,8 +613,11 @@ watch(
 )
 
 onBeforeUnmount(() => {
+    disposed = true
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
     clearRetryTimer()
+    window.removeEventListener('online', onWindowOnline)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
     if (noticeTimer) {
         clearTimeout(noticeTimer)
         noticeTimer = null
@@ -569,7 +629,14 @@ onBeforeUnmount(() => {
     coarseMq?.removeEventListener?.('change', onCoarseChange)
     window.removeEventListener('pointerdown', onWindowPointerDown, true)
     window.removeEventListener('keydown', onPasteKeyDown, true)
-    wsWrapper?.close()
+    if (wsWrapper) {
+        wsWrapper.close()
+        wsWrapper = null
+    } else {
+        // 首次 attach 还在等待 ack/握手时组件就卸载了:按 sid 直接释放通道,
+        // 不留下 10s attach 定时器或在途 pending。
+        multiplexer.detach(props.sessionId)
+    }
     emit('latency', null)
 })
 </script>

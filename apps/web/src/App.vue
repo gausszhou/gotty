@@ -89,6 +89,7 @@ import PortForwardingDrawer from './components/PortForwardingDrawer.vue'
 import ShareModal from './components/ShareModal.vue'
 import NetworkInfoModal from './components/NetworkInfoModal.vue'
 import { createSession, checkSessions, getPageTitle, type SessionInfo } from './utils/api'
+import { jitterDelay } from './utils/backoff'
 import { applyTheme, currentThemePref, notifyThemeChange, type ThemePref } from './utils/theme'
 import { applyLang, currentLangPref, notifyLangChange, t, type LangPref } from './utils/i18n'
 import { applyFontSizePref, currentFontSizePref, notifyFontSizeChange, type FontSize } from './utils/fontSize'
@@ -194,16 +195,71 @@ async function createNewSession() {
 }
 
 const POLL_PERIOD_MS = 2000
-let pollTimer: ReturnType<typeof setInterval> | null = null
+// 单次 status 请求的最长等待:弱网下不设上界会让 single-flight 永远卡在
+// in-flight,后续轮询/手动刷新全部被吞掉。
+const STATUS_TIMEOUT_MS = 8000
+// 连续失败时的退避档位(约 2s → 4s → 8s → 15s → 30s),实际延迟再叠加 ±20% 抖动。
+const STATUS_BACKOFF_MS = [2000, 4000, 8000, 15000, 30000]
+// focus 只在数据明显过期时补一次刷新,避免鼠标来回切窗口刷请求。
+const FOCUS_STATUS_STALE_MS = 10_000
 
-// refreshStatus 从清单 + 服务端 status 拉取最新状态(TabBar 变更后/轮询)。
-// 已无历史入口:服务端不再存活的清单条目(销毁/空闲淘汰/进程退出)
-// 自动从本设备清单移除,清单始终 = "这台设备当前存活的会话"。
-async function refreshStatus() {
+let pollStarted = false
+let pollDisposed = false
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let statusRunning = false
+let statusQueuedManual = false
+let statusAbort: AbortController | null = null
+let statusManualWaiters: Array<() => void> = []
+let statusFailures = 0
+let lastStatusOkAt = 0
+
+function clearPollTimer() {
+    if (pollTimer) {
+        clearTimeout(pollTimer)
+        pollTimer = null
+    }
+}
+
+function resolveStatusWaiters() {
+    const waiters = statusManualWaiters
+    statusManualWaiters = []
+    for (const resolve of waiters) resolve()
+}
+
+function nextPollDelay(): number {
+    if (statusFailures === 0) return POLL_PERIOD_MS
+    const slot = STATUS_BACKOFF_MS[Math.min(statusFailures - 1, STATUS_BACKOFF_MS.length - 1)]
+    return jitterDelay(slot)
+}
+
+// scheduleNextPoll 用自恢复的 setTimeout 代替 setInterval:失败退避时只排下一次,
+// 页面隐藏时干脆不排;每次请求结束再排下一次,天然不会重叠。
+function scheduleNextPoll(delay: number) {
+    clearPollTimer()
+    if (pollDisposed || !pollStarted || document.hidden) return
+    pollTimer = setTimeout(() => {
+        pollTimer = null
+        if (pollDisposed || !pollStarted || document.hidden) return
+        if (!statusRunning) startStatusCycle()
+    }, delay)
+}
+
+// fetchStatusOnce 执行一轮真正的 status 查询。成功/失败都通过返回值表达,
+// 不向调用方抛异常;失败时保留旧 aliveSessions,不清理清单。
+async function fetchStatusOnce(): Promise<boolean> {
     entries.value = loadManifest()
     const ids = entries.value.map((e) => e.id)
+    if (ids.length === 0) {
+        // 清单为空不发请求(既有无请求语义);同时清空旧的存活列表
+        aliveSessions.value = []
+        return true
+    }
+    const controller = new AbortController()
+    statusAbort = controller
+    const timer = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS)
     try {
-        const alive = await checkSessions(ids)
+        const alive = await checkSessions(ids, controller.signal)
+        if (pollDisposed) return false
         aliveSessions.value = alive
         const aliveIds = new Set(alive.map((s) => s.id))
         const stale = entries.value.filter((e) => !aliveIds.has(e.id))
@@ -218,9 +274,69 @@ async function refreshStatus() {
             for (const e of stale) activeGone = dropView(e.id) || activeGone
             if (activeGone) activateMostRecent()
         }
-    } catch {
-        // 服务端不可用:保留旧存活列表,不清理
+        return true
+    } catch (err) {
+        // 服务端不可用/超时:保留旧存活列表,不清理;退避由调用方排期
+        if (!pollDisposed) logger.warn('app', 'status poll failed: %s', err)
+        return false
+    } finally {
+        clearTimeout(timer)
+        if (statusAbort === controller) statusAbort = null
     }
+}
+
+// startStatusCycle 是 single-flight 的唯一入口:同一时刻最多一个 status 请求。
+// 期间再次手动触发只置一个"补跑一次"标志,当前请求结束后立刻再跑一轮 ——
+// 新建/销毁后即使刚好撞上在途轮询,状态也会及时收敛;多次手动合并成一次。
+function startStatusCycle() {
+    if (pollDisposed || statusRunning) return
+    if (pollStarted && document.hidden) {
+        // 隐藏页面不发 status;等待 visibilitychange 可见时再刷新
+        resolveStatusWaiters()
+        return
+    }
+    statusRunning = true
+    clearPollTimer()
+    void (async () => {
+        try {
+            while (!pollDisposed) {
+                statusQueuedManual = false
+                const ok = await fetchStatusOnce()
+                if (pollDisposed) break
+                if (ok) {
+                    statusFailures = 0
+                    lastStatusOkAt = Date.now()
+                } else {
+                    statusFailures = Math.min(statusFailures + 1, STATUS_BACKOFF_MS.length)
+                    logger.warn('app', 'status poll failure #%d, retry in ~%dms', statusFailures, nextPollDelay())
+                }
+                if (!statusQueuedManual) break
+                if (pollStarted && document.hidden) {
+                    statusQueuedManual = false
+                    break
+                }
+            }
+        } finally {
+            statusRunning = false
+            resolveStatusWaiters()
+            if (!pollDisposed && pollStarted && !document.hidden) {
+                scheduleNextPoll(nextPollDelay())
+            }
+        }
+    })()
+}
+
+// refreshStatus 从清单 + 服务端 status 拉取最新状态(TabBar 变更后/启动/轮询)。
+// 所有调用都走 single-flight;返回的 Promise 在包含本次请求的结果落地后 resolve。
+// 已无历史入口:服务端不再存活的清单条目(销毁/空闲淘汰/进程退出)
+// 自动从本设备清单移除,清单始终 = "这台设备当前存活的会话"。
+function refreshStatus(): Promise<void> {
+    if (pollDisposed) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+        statusManualWaiters.push(resolve)
+        statusQueuedManual = true
+        if (!statusRunning) startStatusCycle()
+    })
 }
 
 // 常驻视图:打开过的会话各保留一个 TerminalPane(v-show 显隐,连接不断)
@@ -316,17 +432,55 @@ function destroyFromTab(s: SessionInfo) {
     closeView(s.id)
 }
 
+// 页面隐藏暂停轮询;回到前台/网络恢复立即刷新并复位退避。
+// focus 只在数据已过期时补一次,避免频繁切窗口造成请求风暴。
+function onVisibilityChange() {
+    if (!pollStarted || pollDisposed) return
+    if (document.hidden) {
+        clearPollTimer()
+        return
+    }
+    statusFailures = 0
+    clearPollTimer()
+    void refreshStatus()
+}
+
+function onWindowOnline() {
+    if (!pollStarted || pollDisposed) return
+    statusFailures = 0
+    if (document.hidden) {
+        clearPollTimer()
+        return
+    }
+    clearPollTimer()
+    void refreshStatus()
+}
+
+function onWindowFocus() {
+    if (!pollStarted || pollDisposed || document.hidden || statusRunning) return
+    if (Date.now() - lastStatusOkAt < FOCUS_STATUS_STALE_MS) return
+    void refreshStatus()
+}
+
 // 启动:读清单 → status 批量查 → 打开最近存活(lastSeen 最大);
 // 清单为空(新设备/已被清空)不自动创建会话,停在空态卡片,由用户点击创建。
 onMounted(async () => {
+    // 监听器在 boot 最前面注册:空清单分支会直接 return(只启动轮询)、
+    // getPageTitle/首次 status 还有 await,提前注册才不会漏掉这期间的
+    // online/可见性事件;是否触发刷新由 pollStarted 门控,不会在轮询开始前误触发。
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('online', onWindowOnline)
+    window.addEventListener('focus', onWindowFocus)
+
     // 应用服务端保存的部署级页面标题(浏览器标签页);
     // 失败静默(旧版本服务端无此接口或暂不可用)。
     try {
         const title = await getPageTitle()
-        if (title) document.title = title
+        if (title && !pollDisposed) document.title = title
     } catch {
         // 忽略
     }
+    if (pollDisposed) return
 
     try {
         entries.value = loadManifest()
@@ -339,6 +493,7 @@ onMounted(async () => {
 
         logger.info('app', 'boot: manifest entries=%d', entries.value.length)
         await refreshStatus()
+        if (pollDisposed) return
 
         // 最近存活的清单条目(按 lastSeen 降序)
         const aliveById = new Map(aliveSessions.value.map((s) => [s.id, s]))
@@ -359,14 +514,20 @@ onMounted(async () => {
 })
 
 function startPolling() {
-    if (pollTimer) return
-    pollTimer = setInterval(() => {
-        void refreshStatus()
-    }, POLL_PERIOD_MS)
+    if (pollStarted || pollDisposed) return
+    pollStarted = true
+    scheduleNextPoll(nextPollDelay())
 }
 
 onBeforeUnmount(() => {
-    if (pollTimer) clearInterval(pollTimer)
+    pollDisposed = true
+    clearPollTimer()
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('online', onWindowOnline)
+    window.removeEventListener('focus', onWindowFocus)
+    statusAbort?.abort()
+    statusQueuedManual = false
+    resolveStatusWaiters()
 })
 </script>
 
