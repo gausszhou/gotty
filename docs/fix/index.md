@@ -354,6 +354,24 @@
   功能正常；但它是旧命名下的产物，**停掉服务后应手动删除**，否则下次 `make build` 产出
   `build\gotty.exe` 之后，又会回到"一新一旧两个名字"的局面。
 
+## 17. 终端链接：右键无法复制链接、打开新标签页带 Referer、右键误触发打开
+
+- **现象**：终端里的 URL 右键菜单"复制"拿不到链接；左键打开新标签页时希望不发送 Referer。
+- **背景**：点击带 `?token=...` 的 dsh 链接时 token 其实已随首个请求发出，随后 dsh
+  用 `303 Location: ./` + cookie 重定向，地址栏才看不到 token；GoTTY 侧要修的是
+  Referer/opener 与右键复制。
+- **根因**：xterm 把终端内容画在 canvas/字符网格上，链接不是 DOM `<a>`。浏览器右键菜单
+  只看到终端容器，"复制"作用于 DOM 选区而不是 xterm 内部选区/链接；
+  `WebLinksAddon` 默认只处理点击，不暴露 hover 链接给右键。另外 xterm 5.5 的
+  `Linkifier` 在任意鼠标键抬起时都会调 `activate`，右键也会触发默认 handler 打开链接。
+- **修复**：自定义 `WebLinksAddon` handler 与 OSC 8 的 `linkHandler` 共用 `openLink`，
+  只放行 http(s) 且用 `window.open(uri, '_blank', 'noopener,noreferrer')` 打开（显式去掉
+  Referer 并切断 `window.opener`），只响应左键 activate；通过 `hover`/`leave` 记录悬停
+  链接，输出/滚动时清空防过期，右键落在链接上时直接复制该 URL 并阻止原生菜单，
+  `TerminalPane` 用现有 notice 显示"已复制链接/复制失败"（观看页无提示）。
+- **验证**：真实 Chrome 下右键链接复制出完整 URL 且不打开新标签页；左键点击请求头
+  `Referer` 为 `null`；`vue-tsc --noEmit`、`make build`、`go test ./...` 通过。
+
 ## 验证方式（本轮）
 
 - 真机（Windows 11 · go1.26.6）：`go test ./internal/terminal/ -v` 全绿

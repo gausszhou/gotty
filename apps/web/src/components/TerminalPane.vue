@@ -10,6 +10,7 @@
           @title="onProgramTitle"
           @image-paste="onImagePaste"
           @selection="hasSelection = $event"
+          @link-copied="onLinkCopied"
       />
 
       <!-- 图片粘贴/复制结果的短暂状态提示;不拦截终端输入 -->
@@ -197,6 +198,14 @@ function onImagePaste(status: ImagePasteStatus) {
             break
     }
     showNotice('error', t(key), 4000)
+}
+
+function onLinkCopied(status: 'copied' | 'failed') {
+    if (status === 'copied') {
+        showNotice('info', t('link.copied'), 1500)
+        return
+    }
+    showNotice('error', t('link.copyFailed'), 3000)
 }
 
 function onFocusIn() {

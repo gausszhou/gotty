@@ -1,5 +1,6 @@
 <template>
-  <!-- 不拦截右键:保留浏览器原生上下文菜单(复制/检查元素等) -->
+  <!-- 普通区域不拦截右键:保留浏览器原生上下文菜单(复制/检查元素等);
+       链接上右键由终端自己复制 URL(终端链接不是 DOM <a>) -->
   <div ref="terminalEl" class="terminal-container"></div>
 </template>
 
@@ -14,7 +15,7 @@ import '@xterm/xterm/css/xterm.css'
 import { onThemeChange } from '../utils/theme'
 import { onFontSizeChange } from '../utils/fontSize'
 import type { TerminalKey } from '../utils/keybar'
-import { useXTermClipboard, loadClipboardAddon } from '../utils/clipboard'
+import { useXTermClipboard, loadClipboardAddon, copyToClipboard } from '../utils/clipboard'
 import { APIError, pasteImages as pasteSessionImages } from '../utils/api'
 import {
     clipboardImageFiles,
@@ -51,6 +52,8 @@ const emit = defineEmits<{
     (e: 'image-paste', status: ImagePasteStatus): void
     // 选区有无变化(按键栏据此显示/隐藏"复制"按钮)
     (e: 'selection', has: boolean): void
+    // 右键复制链接的结果(成功/失败),由上层显示短暂提示
+    (e: 'link-copied', status: 'copied' | 'failed'): void
 }>()
 
 // 终端字体(等宽栈)与字号的单一真源是 index.css 的 --font-mono / --term-font-size:
@@ -71,6 +74,11 @@ let resizeHandler: () => void
 let unsubscribeTheme: (() => void) | null = null
 let unsubscribeFont: (() => void) | null = null
 let resizeObserver: ResizeObserver | null = null
+// 当前鼠标悬停的链接文本。xterm 的链接是画布上的文本区域而不是 DOM <a>，
+// 浏览器右键菜单拿不到 URL，只能自己记录 hover 到的链接供 contextmenu 使用。
+let hoveredLink: string | null = null
+// 连续右键多个链接时，只让最后一次复制的结果弹提示，避免旧 Promise 覆盖新提示。
+let linkCopySeq = 0
 
 // ── 输入管线:本组件自己的订阅表 + 粘滞修饰键 ──
 // 原来的 onInput 直接挂 term.onData;现在在两者之间加一层:
@@ -217,6 +225,14 @@ onMounted(() => {
     fontSize,
     fontFamily,
     theme: terminalTheme(),
+    // OSC 8 超链接也走同一套打开/悬停逻辑:否则 xterm 默认 handler 会用
+    // window.open() 且不带 noreferrer/opener 隔离。OscLinkProvider 默认
+    // 只放行 http(s) 协议，openLink 里再校验一次。
+    linkHandler: {
+      activate: (event, uri) => { openLink(event, uri) },
+      hover: (_event, uri) => { hoveredLink = uri },
+      leave: clearHoveredLink,
+    },
     // xterm 的"右侧滚动条槽"宽度(默认 14px)是网格右侧空白的来源,
     // 收窄它可消除全屏 TUI(opencode/btop 自绘底色)尾部那 14px 槽。
     // 5.5 的选项名是 overviewRulerWidth(数值);6.0 改成了
@@ -227,7 +243,16 @@ onMounted(() => {
 
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
-  term.loadAddon(new WebLinksAddon())
+  // 显式用 noopener,noreferrer 打开链接:不把 GoTTY 页面地址作为 Referer
+  // 发给目标站，也不向目标站暴露 window.opener。hover/leave 记录链接文本，
+  // 让右键可以复制 URL（终端里没有真正的 <a> 元素）。
+  term.loadAddon(new WebLinksAddon(
+    (event, uri) => { openLink(event, uri) },
+    {
+      hover: (_event, text) => { hoveredLink = text },
+      leave: clearHoveredLink,
+    },
+  ))
   // OSC 52:终端内程序(vim/tmux/ssh)读写浏览器系统剪贴板。
   // 观看页不挂:否则被观看的程序可以写观众的剪贴板。
   if (!watchMode) loadClipboardAddon(term)
@@ -265,14 +290,15 @@ onMounted(() => {
   term.onData((data) => dispatchInput(data))
   term.onSelectionChange(() => emit('selection', term.hasSelection()))
 
+  const el = terminalEl.value!
+  el.addEventListener('contextmenu', onTerminalContextMenu, true)
+  el.addEventListener('mouseleave', clearHoveredLink)
   if (!watchMode) {
-    const el = terminalEl.value!
     // 触屏手势只处理 touch 事件;鼠标路径(xterm 自带选区/滚轮)保持原样。
     el.addEventListener('touchstart', onTouchStart, { capture: true, passive: false })
     el.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
     el.addEventListener('touchend', onTouchEnd, { capture: true, passive: false })
     el.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: false })
-    el.addEventListener('contextmenu', onTerminalContextMenu, true)
   }
 
   // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)。
@@ -290,6 +316,10 @@ onMounted(() => {
   // xterm 解析后经 onTitleChange 上报,上层据此更新页签标题
   // (GNOME-Shell 风格:标题由程序自动命名/更新)。
   term.onTitleChange((title) => emit('title', title))
+  // 终端输出/滚动后，鼠标未移动时旧的 hover 链接文本可能已被覆盖或滚走；
+  // 清掉它，避免右键复制到过期 URL（用户重新移动鼠标即可再次 hover）。
+  term.onWriteParsed(clearHoveredLink)
+  term.onScroll(clearHoveredLink)
 
   // xterm.css 的 .terminal 规则自带默认等宽字体;显式覆盖到元素上,
   // 保证 WebGL 与 DOM 两种渲染路径都使用配置的字体栈。
@@ -344,7 +374,10 @@ onBeforeUnmount(() => {
     el.removeEventListener('touchend', onTouchEnd, { capture: true } as EventListenerOptions)
     el.removeEventListener('touchcancel', onTouchCancel, { capture: true } as EventListenerOptions)
     el.removeEventListener('contextmenu', onTerminalContextMenu, true)
+    el.removeEventListener('mouseleave', clearHoveredLink)
   }
+  hoveredLink = null
+  linkCopySeq++
   unsubscribeTheme?.()
   unsubscribeFont?.()
   clearLongPress()
@@ -691,12 +724,46 @@ function onTouchCancel(): void {
     selectAnchor = null
 }
 
+function clearHoveredLink(): void {
+    hoveredLink = null
+}
+
+function isHttpUrl(uri: string): boolean {
+    try {
+        const protocol = new URL(uri).protocol
+        return protocol === 'http:' || protocol === 'https:'
+    } catch {
+        return false
+    }
+}
+
+// 打开外部链接:只允许 http(s)，并显式带 noopener,noreferrer。
+// xterm 5.5 的 Linkifier 在任意鼠标键抬起时都会调 activate，右键这里
+// 只交给 contextmenu 复制链接，不能顺带打开新标签页。
+function openLink(event: MouseEvent, uri: string): void {
+    if (event.button !== 0 || !isHttpUrl(uri)) return
+    window.open(uri, '_blank', 'noopener,noreferrer')
+}
+
 // 长按期间浏览器可能在 ~500ms 触发 contextmenu(桌面 Chrome 模拟/Android);
-// 只拦触屏长按产生的菜单,不改变鼠标右键行为。
+// 只拦触屏长按产生的菜单,不改变普通区域的鼠标右键行为。
+// 桌面右键落在链接上时,终端没有 DOM <a>,原生菜单的"复制"拿不到链接;
+// 这里直接复制悬停链接并阻止原生菜单。
 function onTerminalContextMenu(e: Event): void {
     if (gesture === 'select' || gesture === 'word' || Date.now() - lastTouchStartAt < 800) {
         e.preventDefault()
         e.stopPropagation()
+        return
+    }
+    if (hoveredLink !== null) {
+        const link = hoveredLink
+        const seq = ++linkCopySeq
+        e.preventDefault()
+        e.stopPropagation()
+        void copyToClipboard(link).then((ok) => {
+            if (seq !== linkCopySeq) return
+            emit('link-copied', ok ? 'copied' : 'failed')
+        })
     }
 }
 
