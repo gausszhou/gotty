@@ -86,3 +86,22 @@ Conventions worth knowing:
   `docs/feat/*.md` file you are implementing.
 - Comments explain *why*; they are written in English, and Chinese comments
   exist in older files — match the surrounding file.
+
+## Commit conventions
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
+`type(scope): description`, with the **description written in Chinese by
+default** (no trailing period; keep identifiers/flag names as-is).
+
+- **Types**: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `perf`, `ci`,
+  `build`.
+- **Scope**: lowercase module name(s) from the layout above or area of the
+  change, comma-separated when a commit spans several
+  (`feat(web,api): ...`); omit for repo-wide docs/chores.
+- **Examples**:
+  - `feat(session): 会话锁定与新建页签继承当前目录`
+  - `fix(web,api): 分享观看页主题跟随源页面`
+  - `docs(skill): skill 钉住的 release 版本随 v1.1.0 更新`
+- **Body / footer**: optional; explain *why* and reference issues/PRs
+  (`Closes #12`). Mark breaking changes with `!` after the type/scope and a
+  `BREAKING CHANGE:` footer.
