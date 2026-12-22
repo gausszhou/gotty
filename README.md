@@ -28,8 +28,11 @@ missing):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gausszhou/gotty/master/scripts/install.sh | sh
-# options: sh install.sh --version v0.0.2 --prefix ~/.local --repo owner/gotty
 ```
+
+Options: `--version v0.0.2`, `--prefix ~/.local`, `--repo owner/gotty`; when
+piping to `sh`, pass them after `sh -s --` (or run `sh install.sh` directly):
+`... | sh -s -- --version v0.0.2 --prefix ~/.local --repo owner/gotty`.
 
 The script resolves the latest release, downloads the platform archive
 (`.tar.gz`, or `.zip` on Windows/Git Bash), verifies it against
@@ -43,8 +46,9 @@ Native Windows (cmd/PowerShell) — run the PowerShell installer (PowerShell
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
-# options: -Version v0.0.2 / -Prefix $HOME\.local / -Repo owner/gotty
 ```
+
+Options: `-Version v0.0.2`, `-Prefix $HOME\.local`, `-Repo owner/gotty`.
 
 or fetch it directly:
 
@@ -63,8 +67,10 @@ Upgrade to the latest release (downloads, verifies `sha256sums.txt` and
 atomically swaps the binary in place — restart the service afterwards):
 
 ```sh
-gotty self update          # or: --yes / --dry-run / --check
+gotty self update
 ```
+
+Options: `--yes`, `--dry-run`, `--check`.
 
 Build from source (Go 1.26+, Node.js 18+, pnpm) when you need a custom
 build or run pre-release code:
@@ -85,9 +91,10 @@ binary is renamed aside first):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-install.ps1
-# options: -Serve (start + open browser) / -RebuildFrontend / -SkipFrontend
-#          -Prefix <dir> / -GoExe <path> / -NoPathConfig
 ```
+
+Options: `-Serve` (start + open browser), `-RebuildFrontend`,
+`-SkipFrontend`, `-Prefix <dir>`, `-GoExe <path>`, `-NoPathConfig`.
 
 Release assets are named `gotty-{os}-{arch}[.exe]` for
 `linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64`, each with

@@ -25,8 +25,11 @@ GoTTY 是一个命令行工具,把你的 CLI 工具跑在**浏览器托管的终
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gausszhou/gotty/master/scripts/install.sh | sh
-# 可选参数:sh install.sh --version v0.0.2 --prefix ~/.local --repo owner/gotty
 ```
+
+可选参数:`--version v0.0.2`、`--prefix ~/.local`、`--repo owner/gotty`;
+通过管道交给 `sh` 时写在 `sh -s --` 之后(或直接执行 `sh install.sh`):
+`... | sh -s -- --version v0.0.2 --prefix ~/.local --repo owner/gotty`。
 
 脚本自动解析最新版本,下载对应平台的压缩包(`.tar.gz`,Windows/Git Bash
 为 `.zip`),按 `sha256sums.txt` 校验后解压安装到 `~/.local/bin`;随后仅当
@@ -38,8 +41,9 @@ curl -fsSL https://raw.githubusercontent.com/gausszhou/gotty/master/scripts/inst
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/install.ps1
-# 可选参数:-Version v0.0.2 / -Prefix $HOME\.local / -Repo owner/gotty
 ```
+
+可选参数:`-Version v0.0.2`、`-Prefix $HOME\.local`、`-Repo owner/gotty`。
 
 或直接远程执行:
 
@@ -57,8 +61,10 @@ powershell -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.c
 需重启服务生效):
 
 ```sh
-gotty self update          # 或 --yes / --dry-run / --check
+gotty self update
 ```
+
+可选参数:`--yes`、`--dry-run`、`--check`。
 
 需要自定义构建或跑未发布代码时再从源码构建(需要 Go 1.26+、Node.js 18+
 与 pnpm):
@@ -77,9 +83,10 @@ Windows 上有一条命令跑完整条本地链路:自动定位 Go 工具链(PAT
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-install.ps1
-# 可选参数:-Serve(装完直接起服务并打开浏览器)/ -RebuildFrontend / -SkipFrontend
-#          -Prefix <dir> / -GoExe <path> / -NoPathConfig
 ```
+
+可选参数:`-Serve`(装完直接起服务并打开浏览器)、`-RebuildFrontend`、
+`-SkipFrontend`、`-Prefix <dir>`、`-GoExe <path>`、`-NoPathConfig`。
 
 发布资产命名为 `gotty-{os}-{arch}[.exe]`,覆盖
 `linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64`;每个二进制
